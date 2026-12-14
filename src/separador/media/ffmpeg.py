@@ -20,6 +20,7 @@ from separador import config
 from separador.cancellation import CancelToken
 from separador.errors import AudioExtractionError, FFmpegNotFoundError, InvalidInputError
 from separador.models import AudioTrack, FractionCallback, MediaInfo
+from separador.processes import creation_flags
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +157,7 @@ def probe_media(path: Path) -> MediaInfo:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=_creation_flags(),
+            creationflags=creation_flags(),
             check=False,
         )
     except OSError as exc:
@@ -332,7 +333,7 @@ def _start_process(args: list[str]) -> "subprocess.Popen[str]":
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=_creation_flags(),
+            creationflags=creation_flags(),
         )
     except OSError as exc:
         raise AudioExtractionError("Não foi possível executar o FFmpeg.", str(exc)) from exc
@@ -379,9 +380,3 @@ def _collect_lines(stream: IO[str] | None, sink: deque[str]) -> None:
 def _tail(lines: Iterable[str]) -> str:
     kept = [line for line in lines if line.strip()]
     return "\n".join(kept[-config.FFMPEG_STDERR_TAIL_LINES :])
-
-
-def _creation_flags() -> int:
-    """CREATE_NO_WINDOW no Windows (não abre console na v2); 0 nos outros."""
-    flag: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return flag

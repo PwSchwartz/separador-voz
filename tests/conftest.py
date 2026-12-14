@@ -1,5 +1,8 @@
 """Configuração comum dos testes."""
 
+import shutil
+from collections.abc import Callable
+
 import pytest
 
 from separador.errors import FFmpegNotFoundError
@@ -16,11 +19,22 @@ def ffmpeg_available() -> bool:
     return True
 
 
+def nvidia_smi_available() -> bool:
+    """Indica se o nvidia-smi (driver da NVIDIA) está instalado."""
+    return shutil.which("nvidia-smi") is not None
+
+
+# Marcador → (verificação de disponibilidade, motivo exibido quando o teste é pulado).
+REQUIREMENTS: dict[str, tuple[Callable[[], bool], str]] = {
+    "ffmpeg": (ffmpeg_available, "FFmpeg não encontrado nesta máquina"),
+    "gpu": (nvidia_smi_available, "nvidia-smi não encontrado nesta máquina"),
+}
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Pula os testes marcados com @pytest.mark.ffmpeg se o FFmpeg não existir."""
-    if ffmpeg_available():
-        return
-    skip = pytest.mark.skip(reason="FFmpeg não encontrado nesta máquina")
-    for item in items:
-        if "ffmpeg" in item.keywords:
-            item.add_marker(skip)
+    """Pula os testes cujo marcador exige algo que não está instalado."""
+    for marker, (is_available, reason) in REQUIREMENTS.items():
+        marked = [item for item in items if marker in item.keywords]
+        if marked and not is_available():
+            for item in marked:
+                item.add_marker(pytest.mark.skip(reason=reason))

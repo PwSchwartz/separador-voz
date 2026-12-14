@@ -10,6 +10,9 @@ from separador.models import (
     AudioTrack,
     Cue,
     Device,
+    DeviceDecision,
+    GpuInfo,
+    HardwareInfo,
     JobConfig,
     JobResult,
     MediaInfo,
@@ -50,6 +53,57 @@ def test_models_are_frozen() -> None:
     track = AudioTrack(index=1, codec="aac", channels=2, sample_rate=48000, title="Jogo")
     with pytest.raises(dataclasses.FrozenInstanceError):
         track.index = 2  # type: ignore[misc]
+
+
+# --- GpuInfo / HardwareInfo / DeviceDecision ----------------------------------------
+
+
+def make_gpu(index: int = 0, total: float = 8.0) -> GpuInfo:
+    return GpuInfo(
+        index=index, name="RTX", total_vram_gb=total, free_vram_gb=total, driver_version="1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("index", "total", "free"), [(-1, 8.0, 8.0), (0, -1.0, 0.0), (0, 8.0, -1.0)]
+)
+def test_gpu_info_invalid(index: int, total: float, free: float) -> None:
+    with pytest.raises(InvalidDataError):
+        GpuInfo(index=index, name="x", total_vram_gb=total, free_vram_gb=free, driver_version="1")
+
+
+def test_best_gpu_is_the_one_with_most_vram() -> None:
+    small, big = make_gpu(0, 4.0), make_gpu(1, 12.0)
+    assert HardwareInfo(gpus=(small, big), cpu_count=4).best_gpu == big
+
+
+def test_best_gpu_tie_keeps_first() -> None:
+    first, second = make_gpu(0, 8.0), make_gpu(1, 8.0)
+    assert HardwareInfo(gpus=(first, second), cpu_count=4).best_gpu == first
+
+
+def test_best_gpu_none_without_gpus() -> None:
+    assert HardwareInfo(gpus=(), cpu_count=4).best_gpu is None
+
+
+def test_hardware_info_invalid_cpu_count() -> None:
+    with pytest.raises(InvalidDataError):
+        HardwareInfo(gpus=(), cpu_count=0)
+
+
+def test_device_decision_valid() -> None:
+    decision = DeviceDecision(device=Device.CUDA, gpu=make_gpu(), reason="ok")
+    assert decision.device is Device.CUDA
+
+
+def test_device_decision_rejects_auto() -> None:
+    with pytest.raises(InvalidDataError):
+        DeviceDecision(device=Device.AUTO, gpu=None, reason="x")
+
+
+def test_device_decision_cuda_requires_gpu() -> None:
+    with pytest.raises(InvalidDataError):
+        DeviceDecision(device=Device.CUDA, gpu=None, reason="x")
 
 
 # --- MediaInfo -----------------------------------------------------------------

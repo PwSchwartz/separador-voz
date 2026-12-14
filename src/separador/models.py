@@ -59,6 +59,57 @@ class AudioTrack:
 
 
 @dataclass(frozen=True, slots=True)
+class GpuInfo:
+    """GPU NVIDIA encontrada pelo nvidia-smi (VRAM em GB)."""
+
+    index: int
+    name: str
+    total_vram_gb: float
+    free_vram_gb: float
+    driver_version: str
+
+    def __post_init__(self) -> None:
+        if self.index < 0:
+            raise InvalidDataError(f"GPU: o índice não pode ser negativo ({self.index}).")
+        if self.total_vram_gb < 0 or self.free_vram_gb < 0:
+            raise InvalidDataError("GPU: a quantidade de VRAM não pode ser negativa.")
+
+
+@dataclass(frozen=True, slots=True)
+class HardwareInfo:
+    """Hardware disponível para os motores."""
+
+    gpus: tuple[GpuInfo, ...]
+    cpu_count: int
+
+    def __post_init__(self) -> None:
+        if self.cpu_count < 1:
+            raise InvalidDataError(f"Hardware: número de CPUs inválido ({self.cpu_count}).")
+
+    @property
+    def best_gpu(self) -> GpuInfo | None:
+        """A GPU com mais VRAM total (a de menor índice em caso de empate), ou None."""
+        if not self.gpus:
+            return None
+        return max(self.gpus, key=lambda gpu: gpu.total_vram_gb)
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceDecision:
+    """Dispositivo escolhido para o processamento e o motivo, em português."""
+
+    device: Device
+    gpu: GpuInfo | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.device is Device.AUTO:
+            raise InvalidDataError("Decisão de dispositivo: deve ser CPU ou CUDA, nunca AUTO.")
+        if self.device is Device.CUDA and self.gpu is None:
+            raise InvalidDataError("Decisão de dispositivo: CUDA exige uma GPU.")
+
+
+@dataclass(frozen=True, slots=True)
 class MediaInfo:
     """Informações de um arquivo de mídia lidas pelo ffprobe."""
 

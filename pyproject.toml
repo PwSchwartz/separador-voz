@@ -40,7 +40,10 @@ mypy_path = "src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# "-ra" lista pulados (s), falhas (f), erros (E) e xfail/xpass. Não acrescente "-rs":
+# o pytest usa só o último "-r", e "-rs" esconderia o resumo das falhas.
 addopts = "-ra"
 markers = [
     "ffmpeg: testes de integração que precisam do FFmpeg instalado (pulados se ausente)",
+    "gpu: testes de integração que precisam do nvidia-smi (pulados se ausente)",
 ]

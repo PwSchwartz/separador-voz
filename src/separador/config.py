@@ -34,6 +34,14 @@ MIN_VRAM_GB: Final[dict[Precision, float]] = {
     Precision.BALANCED: 4.0,
     Precision.MAX: 6.0,
 }
+PRECISION_LABELS: Final[dict[Precision, str]] = {
+    Precision.FAST: "rápida",
+    Precision.BALANCED: "equilibrada",
+    Precision.MAX: "máxima",
+}
+
+# Hardware
+NVIDIA_SMI_TIMEOUT_SECONDS: Final[float] = 5.0
 
 # Arquivos de saída
 OUTPUT_VOICE: Final[str] = "voz.wav"

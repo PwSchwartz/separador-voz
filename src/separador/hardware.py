@@ -1,1 +1,169 @@
-"""Detecção de hardware (GPU/CPU) para escolher a configuração dos motores."""
+"""Detecção de hardware (GPU NVIDIA e CPU) e escolha do dispositivo de processamento.
+
+As GPUs são lidas com o nvidia-smi, que vem junto com o driver da NVIDIA; este
+módulo não depende de torch. Sem nvidia-smi, ou se ele falhar, considera-se que
+não há GPU e o processamento usa a CPU.
+
+Atenção para os próximos passos: a decisão de choose_device é apenas a inicial,
+baseada na VRAM total. Os motores (passos 1.3 e 1.4) ainda devem tratar falta
+de memória na GPU durante o processamento, voltando para a CPU.
+"""
+
+import functools
+import logging
+import os
+import subprocess
+
+from separador import config
+from separador.errors import InvalidDataError
+from separador.models import Device, DeviceDecision, GpuInfo, HardwareInfo, Precision
+from separador.processes import creation_flags
+
+logger = logging.getLogger(__name__)
+
+_MIB_PER_GB = 1024
+
+
+# --- nvidia-smi -------------------------------------------------------------------
+
+
+def build_nvidia_smi_args() -> list[str]:
+    """Argumentos do nvidia-smi para listar as GPUs em CSV, sem cabeçalho e sem unidades."""
+    return [
+        "nvidia-smi",
+        "--query-gpu=index,name,memory.total,memory.free,driver_version",
+        "--format=csv,noheader,nounits",
+    ]
+
+
+def parse_nvidia_smi_output(text: str) -> tuple[GpuInfo, ...]:
+    """Interpreta a saída CSV do nvidia-smi; linhas malformadas são ignoradas com aviso."""
+    gpus: list[GpuInfo] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        gpu = _parse_gpu_line(line)
+        if gpu is None:
+            logger.warning("Linha do nvidia-smi ignorada (formato inesperado): %r", line)
+        else:
+            gpus.append(gpu)
+    return tuple(gpus)
+
+
+def _parse_gpu_line(line: str) -> GpuInfo | None:
+    """Uma linha "índice, nome, total MiB, livre MiB, driver"; None se malformada."""
+    parts = [part.strip() for part in line.split(",")]
+    if len(parts) < 5:
+        return None
+    index, total, free, driver = parts[0], parts[-3], parts[-2], parts[-1]
+    name = ", ".join(parts[1:-3])  # o nome pode conter vírgulas
+    try:
+        return GpuInfo(
+            index=int(index),
+            name=name,
+            total_vram_gb=float(total) / _MIB_PER_GB,
+            free_vram_gb=float(free) / _MIB_PER_GB,
+            driver_version=driver,
+        )
+    except (ValueError, InvalidDataError):  # número inválido ou valor negativo
+        return None
+
+
+def _query_gpus() -> tuple[GpuInfo, ...]:
+    """Executa o nvidia-smi; qualquer falha resulta em nenhuma GPU (sem exceção)."""
+    try:
+        result = subprocess.run(
+            build_nvidia_smi_args(),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=config.NVIDIA_SMI_TIMEOUT_SECONDS,
+            creationflags=creation_flags(),
+            check=False,
+        )
+    except FileNotFoundError:
+        logger.info("nvidia-smi não encontrado: nenhuma GPU NVIDIA disponível.")
+        return ()
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "nvidia-smi não respondeu em %.0f s: GPU ignorada.", config.NVIDIA_SMI_TIMEOUT_SECONDS
+        )
+        return ()
+    except OSError as exc:
+        logger.warning("Não foi possível executar o nvidia-smi: %s", exc)
+        return ()
+    if result.returncode != 0:
+        logger.warning(
+            "nvidia-smi saiu com código %d: %s", result.returncode, result.stderr.strip()
+        )
+        return ()
+    return parse_nvidia_smi_output(result.stdout)
+
+
+# --- Detecção (com cache) ---------------------------------------------------------
+
+
+def detect_hardware() -> HardwareInfo:
+    """GPUs NVIDIA e número de CPUs; o resultado fica em cache."""
+    return _detect_hardware_cached()
+
+
+def clear_hardware_cache() -> None:
+    """Esquece o resultado guardado de detect_hardware (usado nos testes)."""
+    _detect_hardware_cached.cache_clear()
+
+
+@functools.cache
+def _detect_hardware_cached() -> HardwareInfo:
+    hardware = HardwareInfo(gpus=_query_gpus(), cpu_count=os.cpu_count() or 1)
+    for gpu in hardware.gpus:
+        logger.info(
+            "GPU %d: %s, %.1f GB de VRAM (%.1f GB livres), driver %s",
+            gpu.index,
+            gpu.name,
+            gpu.total_vram_gb,
+            gpu.free_vram_gb,
+            gpu.driver_version,
+        )
+    logger.info("CPUs disponíveis: %d", hardware.cpu_count)
+    return hardware
+
+
+# --- Escolha do dispositivo -------------------------------------------------------
+
+
+def choose_device(
+    requested: Device, precision: Precision, hardware: HardwareInfo
+) -> DeviceDecision:
+    """Decide entre CPU e CUDA; nunca lança erro, voltando para a CPU quando preciso."""
+    if requested is Device.CPU:
+        return DeviceDecision(device=Device.CPU, gpu=None, reason="Escolhido pelo usuário.")
+    gpu = hardware.best_gpu
+    problem = _gpu_problem(gpu, precision)
+    if gpu is not None and problem is None:
+        reason = f"Usando a GPU {gpu.name} ({gpu.total_vram_gb:.1f} GB de VRAM)."
+        logger.info(reason)
+        return DeviceDecision(device=Device.CUDA, gpu=gpu, reason=reason)
+    if requested is Device.CUDA:
+        reason = f"A GPU foi pedida, mas não pode ser usada: {problem} Usando a CPU."
+        logger.warning(reason)
+    else:
+        reason = f"{problem} Usando a CPU."
+        logger.info(reason)
+    return DeviceDecision(device=Device.CPU, gpu=None, reason=reason)
+
+
+def _gpu_problem(gpu: GpuInfo | None, precision: Precision) -> str | None:
+    """Motivo pelo qual a GPU não serve para a precisão, ou None se ela serve."""
+    if gpu is None:
+        return "Nenhuma GPU NVIDIA foi encontrada."
+    required = config.MIN_VRAM_GB[precision]
+    if gpu.total_vram_gb < required:
+        label = config.PRECISION_LABELS[precision]
+        return (
+            f"A GPU {gpu.name} tem {gpu.total_vram_gb:.1f} GB de VRAM, e a precisão "
+            f"{label} precisa de pelo menos {required:.1f} GB."
+        )
+    return None

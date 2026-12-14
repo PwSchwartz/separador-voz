@@ -29,3 +29,4 @@
 - O projeto segue um roteiro numerado (0.1, 0.2, 1.1...). Faça apenas o que o passo pede.
 - Ao terminar um passo, todos os comandos acima devem passar, e o commit usa o formato "<passo>: <descrição>".
 - Em caso de dúvida de arquitetura, pergunte antes de implementar.
+- Antes do commit, confira que nenhum teste de integração foi pulado. Se o FFmpeg ou o uv não forem encontrados no terminal, pare e avise em vez de seguir.
