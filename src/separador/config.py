@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Final
 
 from separador import __version__
-from separador.models import Precision
+from separador.models import Device, Precision
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 APP_VERSION: Final[str] = __version__
@@ -105,3 +105,37 @@ DEMUCS_SHIFTS: Final[int] = 1
 SEPARATION_CHUNK_SECONDS: Final[float] = 30.0
 # Sobreposição entre trechos, unida com crossfade linear (esconde as emendas).
 SEPARATION_CHUNK_OVERLAP_SECONDS: Final[float] = 2.0
+
+# Transcrição (faster-whisper)
+# Tipo numérico do modelo: float16 aproveita a GPU; int8 é o mais rápido na CPU.
+WHISPER_COMPUTE_TYPES: Final[dict[Device, str]] = {
+    Device.CUDA: "float16",
+    Device.CPU: "int8",
+}
+# Candidatos avaliados a cada passo da decodificação; 5 é o padrão do Whisper e
+# acerta mais que a busca gulosa (1), com custo moderado.
+WHISPER_BEAM_SIZE: Final[int] = 5
+# Tempo de cada palavra: necessário para montar e sincronizar as legendas.
+WHISPER_WORD_TIMESTAMPS: Final[bool] = True
+# Não usar o texto anterior como contexto: evita que um erro se propague e reduz
+# os loops de repetição comuns em gameplay (música, silêncio, efeitos).
+WHISPER_CONDITION_ON_PREVIOUS_TEXT: Final[bool] = False
+# Detector de voz (Silero) antes do Whisper: pula trechos sem fala, onde o modelo
+# costuma "alucinar" frases.
+WHISPER_VAD_FILTER: Final[bool] = True
+# Silêncio mínimo (ms) para o detector separar dois trechos de fala.
+WHISPER_VAD_MIN_SILENCE_MS: Final[int] = 500
+# Threads na CPU: metade dos núcleos lógicos (~ núcleos físicos); mais não acelera.
+WHISPER_CPU_THREADS: Final[int] = max(1, (os.cpu_count() or 2) // 2)
+
+# Filtro de alucinações (valores de referência do próprio Whisper).
+# Segmento provavelmente sem fala: no_speech_prob acima E avg_logprob abaixo.
+HALLUCINATION_NO_SPEECH_PROB: Final[float] = 0.6
+HALLUCINATION_AVG_LOGPROB: Final[float] = -1.0
+# Texto repetitivo demais (comprime muito, como "obrigado obrigado obrigado...").
+HALLUCINATION_COMPRESSION_RATIO: Final[float] = 2.4
+
+# Bibliotecas CUDA 12 do CTranslate2 no Windows (wheel nvidia-cublas-cu12), na ordem
+# de carregamento: cublasLt antes do cublas, que depende dele.
+CUBLAS12_PACKAGE: Final[str] = "nvidia.cublas"
+CUBLAS12_DLLS: Final[tuple[str, ...]] = ("cublasLt64_12.dll", "cublas64_12.dll")

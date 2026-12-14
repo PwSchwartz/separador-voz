@@ -1,0 +1,408 @@
+"""Testes unitários do motor faster-whisper com um modelo falso (sem baixar nada)."""
+
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from separador import config
+from separador.cancellation import CancelToken
+from separador.engines.base import Transcriber
+from separador.engines.transcribers import faster_whisper as fw
+from separador.engines.transcribers.faster_whisper import (
+    FasterWhisperTranscriber,
+    WhisperModelLike,
+    WhisperSegmentLike,
+)
+from separador.errors import ProcessingCancelled, TranscriptionError
+from separador.models import Device, Precision
+
+AUDIO = Path("voz.wav")
+
+
+@dataclass(frozen=True)
+class FakeWord:
+    word: str
+    start: float
+    end: float
+    probability: float = 0.9
+
+
+@dataclass(frozen=True)
+class FakeSegment:
+    text: str
+    start: float
+    end: float
+    words: Sequence[FakeWord] | None = None
+    avg_logprob: float = -0.2
+    compression_ratio: float = 1.2
+    no_speech_prob: float = 0.01
+
+
+@dataclass(frozen=True)
+class FakeInfo:
+    language: str = "en"
+    language_probability: float = 0.98
+    duration: float = 10.0
+
+
+@dataclass
+class FakeModel:
+    """Modelo falso: devolve os segmentos dados, ou falha durante a iteração."""
+
+    segments: list[FakeSegment]
+    info: FakeInfo = field(default_factory=FakeInfo)
+    error: Exception | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def transcribe(
+        self, audio: str, **options: Any
+    ) -> tuple[Iterable[WhisperSegmentLike], FakeInfo]:
+        self.calls.append({"audio": audio, **options})
+        return self._generate(), self.info
+
+    def _generate(self) -> Iterator[FakeSegment]:
+        if self.error is not None:
+            raise self.error
+        yield from self.segments
+
+
+class FakeFactory:
+    """Fábrica de modelos falsos por dispositivo, que registra as chamadas."""
+
+    def __init__(self, models: dict[Device, FakeModel], error: Exception | None = None) -> None:
+        self.models = models
+        self.error = error
+        self.calls: list[tuple[str, Device, str]] = []
+
+    def __call__(self, model_name: str, device: Device, compute_type: str) -> WhisperModelLike:
+        self.calls.append((model_name, device, compute_type))
+        if self.error is not None:
+            raise self.error
+        return self.models[device]
+
+
+def ignore_progress(fraction: float) -> None:
+    """Callback de progresso que não faz nada."""
+
+
+def sample_segments() -> list[FakeSegment]:
+    return [
+        FakeSegment(
+            " Hello world.",
+            1.0,
+            3.0,
+            [FakeWord(" Hello", 1.0, 1.5), FakeWord(" world.", 1.6, 3.0, 0.8)],
+        ),
+        FakeSegment(" Second line", 4.0, 7.5, [FakeWord(" Second", 4.0, 5.0)]),
+    ]
+
+
+def transcriber_with(model: FakeModel, device: Device = Device.CPU) -> FasterWhisperTranscriber:
+    return FasterWhisperTranscriber(model_factory=FakeFactory({device: model}))
+
+
+def run(
+    engine: FasterWhisperTranscriber,
+    language: str | None = None,
+    device: Device = Device.CPU,
+    precision: Precision = Precision.FAST,
+) -> Any:
+    return engine.transcribe(AUDIO, language, precision, device, ignore_progress, CancelToken())
+
+
+# Verificação estática: o mypy recusa esta linha se o motor não seguir o Protocol.
+_protocol_check: Transcriber = FasterWhisperTranscriber(model_factory=FakeFactory({}))
+
+
+# --- compute_type e opções -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("device", "expected"), [(Device.CUDA, "float16"), (Device.CPU, "int8")])
+def test_compute_type_for(device: Device, expected: str) -> None:
+    assert fw.compute_type_for(device) == expected
+
+
+def test_compute_type_for_auto_is_invalid() -> None:
+    with pytest.raises(TranscriptionError):
+        fw.compute_type_for(Device.AUTO)
+
+
+def test_transcribe_options_follow_config() -> None:
+    options = fw.transcribe_options("pt")
+    assert options == {
+        "language": "pt",
+        "beam_size": 5,
+        "word_timestamps": True,
+        "condition_on_previous_text": False,
+        "vad_filter": True,
+        "vad_parameters": {"min_silence_duration_ms": config.WHISPER_VAD_MIN_SILENCE_MS},
+    }
+
+
+@pytest.mark.parametrize(
+    ("precision", "device", "expected"),
+    [
+        (Precision.FAST, Device.CPU, ("small", Device.CPU, "int8")),
+        (Precision.BALANCED, Device.CUDA, ("medium", Device.CUDA, "float16")),
+        (Precision.MAX, Device.CUDA, ("large-v3", Device.CUDA, "float16")),
+    ],
+)
+def test_model_and_compute_type_chosen_by_precision_and_device(
+    precision: Precision, device: Device, expected: tuple[str, Device, str]
+) -> None:
+    factory = FakeFactory({device: FakeModel(sample_segments())})
+    run(FasterWhisperTranscriber(model_factory=factory), device=device, precision=precision)
+    assert factory.calls == [expected]
+
+
+# --- Conversão para Segment/Word ------------------------------------------------------
+
+
+def test_conversion_strips_spaces_and_keeps_times() -> None:
+    transcript = run(transcriber_with(FakeModel(sample_segments())))
+    first = transcript.segments[0]
+    assert first.text == "Hello world."
+    assert (first.start, first.end) == (1.0, 3.0)
+    assert [w.text for w in first.words] == ["Hello", "world."]
+    assert first.words[1].probability == 0.8
+    assert [w.text for w in transcript.words] == ["Hello", "world.", "Second"]
+
+
+def test_conversion_sanitizes_times_and_skips_empty() -> None:
+    raw = FakeSegment(
+        "  ",
+        0.0,
+        1.0,
+        [FakeWord(" ", 0.0, 0.1)],
+    )
+    assert fw.to_segment(raw) is None
+    assert fw.to_word(FakeWord("  ", 0.0, 0.1)) is None
+    word = fw.to_word(FakeWord(" oi", -0.02, -0.05, 1.0000001))
+    assert word is not None
+    assert (word.start, word.end, word.probability) == (0.0, 0.0, 1.0)
+    segment = fw.to_segment(FakeSegment(" oi", 2.0, 1.9, None))
+    assert segment is not None
+    assert (segment.start, segment.end, segment.words) == (2.0, 2.0, ())
+
+
+def test_segment_without_word_timestamps() -> None:
+    transcript = run(transcriber_with(FakeModel([FakeSegment(" Sem palavras", 0.0, 1.0)])))
+    assert transcript.segments[0].words == ()
+
+
+# --- Idioma ----------------------------------------------------------------------------
+
+
+def test_detected_language_when_none_given() -> None:
+    model = FakeModel(sample_segments(), FakeInfo(language="ja"))
+    transcript = run(transcriber_with(model), language=None)
+    assert transcript.language == "ja"
+    assert model.calls[0]["language"] is None
+
+
+def test_given_language_is_kept() -> None:
+    model = FakeModel(sample_segments(), FakeInfo(language="en"))
+    transcript = run(transcriber_with(model), language="pt")
+    assert transcript.language == "pt"
+    assert model.calls[0]["language"] == "pt"
+
+
+# --- Progresso e cancelamento --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("end", "duration", "expected"), [(5.0, 10.0, 0.5), (12.0, 10.0, 1.0), (3.0, 0.0, 0.0)]
+)
+def test_progress_fraction(end: float, duration: float, expected: float) -> None:
+    assert fw.progress_fraction(end, duration) == expected
+
+
+def test_progress_reports_segment_end_over_duration() -> None:
+    progress: list[float] = []
+    engine = transcriber_with(FakeModel(sample_segments()))
+    engine.transcribe(AUDIO, None, Precision.FAST, Device.CPU, progress.append, CancelToken())
+    assert progress == [0.0, 0.3, 0.75, 1.0]
+
+
+def test_cancel_is_checked_at_each_segment() -> None:
+    token = CancelToken()
+    seen: list[float] = []
+
+    def cancel_after_first_segment(fraction: float) -> None:
+        seen.append(fraction)
+        if fraction > 0:
+            token.cancel()
+
+    engine = transcriber_with(FakeModel(sample_segments()))
+    with pytest.raises(ProcessingCancelled):
+        engine.transcribe(
+            AUDIO, None, Precision.FAST, Device.CPU, cancel_after_first_segment, token
+        )
+    assert seen == [0.0, 0.3]
+
+
+def test_cancel_before_start_does_not_load_model() -> None:
+    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())})
+    token = CancelToken()
+    token.cancel()
+    with pytest.raises(ProcessingCancelled):
+        FasterWhisperTranscriber(model_factory=factory).transcribe(
+            AUDIO, None, Precision.FAST, Device.CPU, ignore_progress, token
+        )
+    assert factory.calls == []
+
+
+# --- Filtro de alucinações ----------------------------------------------------------
+
+
+def good(text: str, start: float = 0.0) -> FakeSegment:
+    return FakeSegment(text, start, start + 1.0)
+
+
+def test_filter_keeps_normal_segments() -> None:
+    segments = [good(" one"), good(" two", 1.0)]
+    assert fw.filter_hallucinations(segments) == segments
+
+
+def test_filter_removes_silence_with_low_confidence(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    silent = FakeSegment(" Thanks for watching!", 5.0, 6.0, no_speech_prob=0.9, avg_logprob=-1.5)
+    assert fw.filter_hallucinations([good(" real"), silent]) == [good(" real")]
+    assert "sem fala" in caplog.text
+    assert "Thanks for watching!" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("no_speech", "logprob"),
+    [(0.9, -0.5), (0.3, -1.5)],
+    ids=["sem-fala-mas-confiante", "pouco-confiante-mas-com-fala"],
+)
+def test_filter_needs_both_silence_conditions(no_speech: float, logprob: float) -> None:
+    segment = FakeSegment(" ok", 0.0, 1.0, no_speech_prob=no_speech, avg_logprob=logprob)
+    assert fw.filter_hallucinations([segment]) == [segment]
+
+
+def test_filter_removes_high_compression_ratio(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    loop = FakeSegment(" la la la la la la la la", 0.0, 5.0, compression_ratio=3.1)
+    assert fw.filter_hallucinations([loop]) == []
+    assert "repetitivo" in caplog.text
+
+
+def test_filter_removes_identical_consecutive_repetitions(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    segments = [good(" Subscribe!"), good(" subscribe", 1.0), good(" Other", 2.0)]
+    assert fw.filter_hallucinations(segments) == [segments[0], segments[2]]
+    assert "repetição" in caplog.text
+
+
+def test_filter_keeps_non_consecutive_repetitions() -> None:
+    segments = [good(" yes"), good(" no", 1.0), good(" yes", 2.0)]
+    assert fw.filter_hallucinations(segments) == segments
+
+
+def test_transcript_applies_filter() -> None:
+    segments = [*sample_segments(), FakeSegment(" junk", 8.0, 9.0, compression_ratio=5.0)]
+    transcript = run(transcriber_with(FakeModel(segments)))
+    assert [s.text for s in transcript.segments] == ["Hello world.", "Second line"]
+
+
+# --- Falta de memória na GPU e falhas --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("CUDA failed with error out of memory"), True),
+        (RuntimeError("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED"), True),
+        (RuntimeError("Library cublas64_12.dll is not found"), False),
+        (ValueError("out of memory"), False),
+    ],
+)
+def test_is_cuda_out_of_memory(error: Exception, expected: bool) -> None:
+    assert fw.is_cuda_out_of_memory(error) is expected
+
+
+def test_cuda_out_of_memory_redoes_everything_on_cpu(caplog: pytest.LogCaptureFixture) -> None:
+    gpu_model = FakeModel([], error=RuntimeError("CUDA failed with error out of memory"))
+    cpu_model = FakeModel(sample_segments())
+    factory = FakeFactory({Device.CUDA: gpu_model, Device.CPU: cpu_model})
+    engine = FasterWhisperTranscriber(model_factory=factory)
+
+    transcript = run(engine, device=Device.CUDA)
+
+    assert [s.text for s in transcript.segments] == ["Hello world.", "Second line"]
+    assert factory.calls == [("small", Device.CUDA, "float16"), ("small", Device.CPU, "int8")]
+    assert len(cpu_model.calls) == 1
+    assert any(r.levelname == "WARNING" and "CPU" in r.getMessage() for r in caplog.records)
+    # O modelo da GPU foi descartado: uma nova transcrição em CUDA o recarrega.
+    gpu_model.error = None
+    run(engine, device=Device.CUDA)
+    assert factory.calls[-1] == ("small", Device.CUDA, "float16")
+
+
+def test_other_cuda_errors_do_not_fall_back() -> None:
+    gpu_model = FakeModel([], error=RuntimeError("Library cublas64_12.dll is not found"))
+    factory = FakeFactory({Device.CUDA: gpu_model, Device.CPU: FakeModel(sample_segments())})
+    with pytest.raises(TranscriptionError) as info:
+        run(FasterWhisperTranscriber(model_factory=factory), device=Device.CUDA)
+    assert info.value.detail is not None
+    assert "cublas64_12" in info.value.detail
+    assert [call[1] for call in factory.calls] == [Device.CUDA]
+
+
+def test_out_of_memory_on_cpu_is_an_error() -> None:
+    model = FakeModel([], error=RuntimeError("out of memory"))
+    with pytest.raises(TranscriptionError):
+        run(transcriber_with(model))
+
+
+def test_model_failure_becomes_transcription_error() -> None:
+    model = FakeModel([], error=ValueError("arquivo inválido"))
+    with pytest.raises(TranscriptionError) as info:
+        run(transcriber_with(model))
+    assert info.value.user_message == "Não foi possível transcrever o áudio."
+    assert info.value.detail == "ValueError: arquivo inválido"
+
+
+def test_model_load_failure_mentions_internet() -> None:
+    factory = FakeFactory({}, error=OSError("sem conexão"))
+    with pytest.raises(TranscriptionError) as info:
+        run(FasterWhisperTranscriber(model_factory=factory))
+    assert "internet" in info.value.user_message
+    assert info.value.detail == "OSError: sem conexão"
+
+
+# --- Cache de modelos e dispositivo AUTO ------------------------------------------------
+
+
+def test_model_cached_per_model_and_device() -> None:
+    factory = FakeFactory(
+        {Device.CPU: FakeModel(sample_segments()), Device.CUDA: FakeModel(sample_segments())}
+    )
+    engine = FasterWhisperTranscriber(model_factory=factory)
+    assert factory.calls == []  # lazy: nada é carregado ao criar o motor
+    run(engine)
+    run(engine)
+    run(engine, precision=Precision.BALANCED)
+    run(engine, device=Device.CUDA)
+    assert factory.calls == [
+        ("small", Device.CPU, "int8"),
+        ("medium", Device.CPU, "int8"),
+        ("small", Device.CUDA, "float16"),
+    ]
+
+
+@pytest.mark.parametrize(("count", "expected"), [(1, Device.CUDA), (0, Device.CPU)])
+def test_auto_device_uses_ctranslate2_cuda_count(
+    count: int, expected: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fw, "_cuda_device_count", lambda: count)
+    factory = FakeFactory({expected: FakeModel(sample_segments())})
+    run(FasterWhisperTranscriber(model_factory=factory), device=Device.AUTO)
+    assert factory.calls[0][1] is expected

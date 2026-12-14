@@ -28,6 +28,7 @@ from julius.resample import resample_frac
 
 from separador import config
 from separador.cancellation import CancelToken
+from separador.engines.model_cache import use_models_dir
 from separador.errors import InvalidDataError, ProcessingCancelled, SeparationError
 from separador.models import Device, FractionCallback, SeparationResult
 
@@ -225,11 +226,8 @@ def load_demucs_model(name: str = config.DEMUCS_MODEL) -> StemModel:
 
 
 def _use_models_dir() -> None:
-    """Faz o Hugging Face Hub e o torch.hub guardarem os pesos em MODELS_DIR."""
-    import huggingface_hub.constants
-
-    config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    huggingface_hub.constants.HF_HUB_CACHE = str(config.MODELS_DIR / "huggingface")
+    """Faz o Hugging Face Hub e o torch.hub (legado) guardarem os pesos em MODELS_DIR."""
+    use_models_dir()
     torch.hub.set_dir(str(config.MODELS_DIR / "torch"))
 
 
