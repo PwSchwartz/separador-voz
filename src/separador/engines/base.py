@@ -1,1 +1,92 @@
-"""Interfaces (typing.Protocol) que todo motor de IA deve implementar."""
+"""Interfaces (typing.Protocol) que todo motor de IA deve implementar.
+
+Regras comuns a todos os motores:
+- `name` identifica o motor no registro (engines/registry.py) e nos logs;
+- o motor deve chamar `cancel.raise_if_cancelled()` periodicamente, para que o
+  usuário possa interromper o processamento; nesse caso ProcessingCancelled
+  é propagado sem ser convertido em outro erro;
+- falhas do motor são lançadas como a subclasse de SeparadorError indicada em
+  cada método, com mensagem em português e detalhe técnico em `detail`.
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol
+
+from separador.cancellation import CancelToken
+from separador.models import Device, FractionCallback, Precision, SeparationResult, Transcript
+
+
+class Separator(Protocol):
+    """Separa a voz do restante do áudio (música, efeitos, ambiente)."""
+
+    name: str
+
+    def separate(
+        self,
+        audio_path: Path,
+        output_dir: Path,
+        device: Device,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> SeparationResult:
+        """Separa `audio_path` em dois arquivos WAV gravados em `output_dir`.
+
+        Recebe o áudio já extraído, a pasta de saída (que já existe), o
+        dispositivo desejado, um callback de progresso (0 a 1) e o sinal de
+        cancelamento. Devolve os caminhos da voz e do fundo.
+
+        Lança SeparationError em caso de falha e ProcessingCancelled se o
+        cancelamento for pedido.
+        """
+        ...
+
+
+class Transcriber(Protocol):
+    """Transcreve a fala de um áudio, com tempos por palavra."""
+
+    name: str
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        language: str | None,
+        precision: Precision,
+        device: Device,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> Transcript:
+        """Transcreve `audio_path` (normalmente a faixa de voz já separada).
+
+        `language` é o código do idioma falado ou None para detectar
+        automaticamente; `precision` escolhe o tamanho do modelo. Devolve a
+        transcrição com o idioma (detectado ou informado), os segmentos e as
+        palavras com tempos em segundos.
+
+        Lança TranscriptionError em caso de falha e ProcessingCancelled se o
+        cancelamento for pedido.
+        """
+        ...
+
+
+class Translator(Protocol):
+    """Traduz textos curtos (as linhas de legenda) entre idiomas."""
+
+    name: str
+
+    def translate(
+        self,
+        texts: Sequence[str],
+        source_language: str,
+        target_language: str,
+        cancel: CancelToken,
+    ) -> list[str]:
+        """Traduz cada texto de `source_language` para `target_language`.
+
+        Devolve uma lista com a mesma quantidade de itens e na mesma ordem de
+        `texts`: o item i é a tradução de texts[i].
+
+        Lança TranslationError em caso de falha e ProcessingCancelled se o
+        cancelamento for pedido.
+        """
+        ...

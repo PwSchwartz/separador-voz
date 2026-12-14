@@ -44,6 +44,14 @@ SUPPORTED_VIDEO_EXTENSIONS: Final[tuple[str, ...]] = (
 )
 
 
+# Logging
+LOG_FILENAME: Final[str] = "separador.log"
+LOG_MAX_BYTES: Final[int] = 1_000_000  # 1 MB
+LOG_BACKUP_COUNT: Final[int] = 3
+LOG_CONSOLE_FORMAT: Final[str] = "%(levelname)s: %(message)s"
+LOG_FILE_FORMAT: Final[str] = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
+
+
 def translated_subtitles_filename(language: str) -> str:
     """Nome do arquivo da legenda traduzida, por exemplo "legenda.en.srt"."""
     base = Path(OUTPUT_SUBTITLES)

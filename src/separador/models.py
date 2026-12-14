@@ -213,3 +213,15 @@ class ProgressEvent:
 
 
 ProgressCallback: TypeAlias = Callable[[ProgressEvent], None]
+
+
+@dataclass(frozen=True, slots=True)
+class SeparationResult:
+    """Arquivos gerados pela separação de voz e fundo."""
+
+    voice_path: Path
+    background_path: Path
+
+
+# Progresso de 0 a 1 de uma única etapa.
+FractionCallback: TypeAlias = Callable[[float], None]
