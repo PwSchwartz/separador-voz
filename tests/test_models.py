@@ -1,0 +1,229 @@
+"""Testes dos modelos de dados e suas validações."""
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+from separador.errors import InvalidDataError, SeparadorError
+from separador.models import (
+    AudioTrack,
+    Cue,
+    Device,
+    JobConfig,
+    JobResult,
+    OutputSelection,
+    Precision,
+    ProgressEvent,
+    Segment,
+    StepName,
+    SubtitleRules,
+    Transcript,
+    Word,
+)
+
+
+def make_word(text: str = "olá", start: float = 0.0, end: float = 0.5) -> Word:
+    return Word(text=text, start=start, end=end, probability=0.9)
+
+
+# --- Enums -------------------------------------------------------------------
+
+
+def test_enums_are_strings() -> None:
+    assert Device.CUDA == "cuda"
+    assert Precision.BALANCED == "balanced"
+    assert StepName.BUILD_SUBTITLES == "build_subtitles"
+    assert list(StepName)[0] is StepName.EXTRACT_AUDIO
+
+
+# --- AudioTrack ----------------------------------------------------------------
+
+
+def test_audio_track_valid() -> None:
+    track = AudioTrack(index=1, codec="aac", channels=2, sample_rate=48000, title=None)
+    assert track.channels == 2
+
+
+def test_models_are_frozen() -> None:
+    track = AudioTrack(index=1, codec="aac", channels=2, sample_rate=48000, title="Jogo")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        track.index = 2  # type: ignore[misc]
+
+
+# --- Word ----------------------------------------------------------------------
+
+
+def test_word_valid() -> None:
+    word = Word(text="oi", start=1.0, end=1.0, probability=1.0)
+    assert word.end == word.start
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "probability"),
+    [
+        (-0.1, 1.0, 0.5),  # início negativo
+        (2.0, 1.0, 0.5),  # fim antes do início
+        (0.0, 1.0, -0.01),  # probabilidade abaixo de 0
+        (0.0, 1.0, 1.01),  # probabilidade acima de 1
+    ],
+)
+def test_word_invalid(start: float, end: float, probability: float) -> None:
+    with pytest.raises(InvalidDataError):
+        Word(text="oi", start=start, end=end, probability=probability)
+
+
+def test_invalid_data_error_is_project_error() -> None:
+    with pytest.raises(SeparadorError) as info:
+        Word(text="oi", start=-1.0, end=1.0, probability=0.5)
+    assert "negativo" in info.value.user_message
+
+
+# --- Segment -------------------------------------------------------------------
+
+
+def test_segment_valid() -> None:
+    segment = Segment(text="olá", start=0.0, end=0.5, words=(make_word(),))
+    assert len(segment.words) == 1
+
+
+@pytest.mark.parametrize(("start", "end"), [(-1.0, 1.0), (2.0, 1.0)])
+def test_segment_invalid(start: float, end: float) -> None:
+    with pytest.raises(InvalidDataError):
+        Segment(text="olá", start=start, end=end, words=())
+
+
+# --- Transcript ----------------------------------------------------------------
+
+
+def test_transcript_words_in_order() -> None:
+    w1, w2, w3 = make_word("a", 0, 1), make_word("b", 1, 2), make_word("c", 3, 4)
+    transcript = Transcript(
+        language="pt",
+        segments=(
+            Segment(text="a b", start=0, end=2, words=(w1, w2)),
+            Segment(text="", start=2, end=3, words=()),
+            Segment(text="c", start=3, end=4, words=(w3,)),
+        ),
+    )
+    assert transcript.words == (w1, w2, w3)
+
+
+def test_transcript_without_segments_has_no_words() -> None:
+    assert Transcript(language="pt", segments=()).words == ()
+
+
+# --- Cue -----------------------------------------------------------------------
+
+
+def test_cue_text_joins_lines() -> None:
+    cue = Cue(index=1, start=0.0, end=2.0, lines=("primeira", "segunda"))
+    assert cue.text == "primeira\nsegunda"
+
+
+def test_cue_single_line_text() -> None:
+    assert Cue(index=3, start=1.0, end=2.0, lines=("só",)).text == "só"
+
+
+@pytest.mark.parametrize(
+    ("index", "start", "end", "lines"),
+    [
+        (0, 0.0, 1.0, ("x",)),  # índice menor que 1
+        (1, 0.0, 1.0, ()),  # sem linhas
+        (1, 1.0, 1.0, ("x",)),  # fim igual ao início
+        (1, 2.0, 1.0, ("x",)),  # fim antes do início
+        (1, -1.0, 1.0, ("x",)),  # início negativo
+    ],
+)
+def test_cue_invalid(index: int, start: float, end: float, lines: tuple[str, ...]) -> None:
+    with pytest.raises(InvalidDataError):
+        Cue(index=index, start=start, end=end, lines=lines)
+
+
+# --- SubtitleRules -------------------------------------------------------------
+
+
+def test_subtitle_rules_defaults() -> None:
+    rules = SubtitleRules()
+    assert rules.max_chars_per_line == 42
+    assert rules.max_lines == 2
+    assert rules.min_duration == 1.0
+    assert rules.max_duration == 6.0
+    assert rules.pause_split == 0.6
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["max_chars_per_line", "max_lines", "min_duration", "max_duration", "pause_split"],
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_subtitle_rules_must_be_positive(field_name: str, value: int) -> None:
+    with pytest.raises(InvalidDataError):
+        SubtitleRules(**{field_name: value})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("min_d", "max_d"), [(3.0, 3.0), (4.0, 3.0)])
+def test_subtitle_rules_min_below_max(min_d: float, max_d: float) -> None:
+    with pytest.raises(InvalidDataError):
+        SubtitleRules(min_duration=min_d, max_duration=max_d)
+
+
+# --- OutputSelection -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("voice", "background", "subtitles"),
+    [(True, False, False), (False, True, False), (False, False, True), (True, True, True)],
+)
+def test_output_selection_valid(voice: bool, background: bool, subtitles: bool) -> None:
+    OutputSelection(voice=voice, background=background, subtitles=subtitles)
+
+
+def test_output_selection_requires_one() -> None:
+    with pytest.raises(InvalidDataError):
+        OutputSelection(voice=False, background=False, subtitles=False)
+
+
+# --- JobConfig / JobResult -----------------------------------------------------
+
+
+def test_job_config_defaults() -> None:
+    job = JobConfig(input_path=Path("video.mp4"), output_dir=Path("saida"))
+    assert job.audio_track is None
+    assert job.source_language is None
+    assert job.target_language is None
+    assert job.precision is Precision.BALANCED
+    assert job.device is Device.AUTO
+    assert job.outputs == OutputSelection()
+    assert job.subtitle_rules == SubtitleRules()
+
+
+def test_job_config_does_not_check_files() -> None:
+    JobConfig(input_path=Path("nao_existe.mkv"), output_dir=Path("nem_esta"))
+
+
+def test_job_result_valid() -> None:
+    result = JobResult(
+        voice_path=Path("voz.wav"),
+        background_path=None,
+        subtitle_path=None,
+        translated_subtitle_path=None,
+        detected_language="pt",
+        elapsed_seconds=12.5,
+    )
+    assert result.elapsed_seconds == 12.5
+
+
+# --- ProgressEvent -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fraction", [0.0, 0.5, 1.0])
+def test_progress_event_valid(fraction: float) -> None:
+    event = ProgressEvent(step=StepName.SEPARATE, fraction=fraction, message="Separando")
+    assert event.fraction == fraction
+
+
+@pytest.mark.parametrize("fraction", [-0.1, 1.1])
+def test_progress_event_invalid(fraction: float) -> None:
+    with pytest.raises(InvalidDataError):
+        ProgressEvent(step=StepName.SEPARATE, fraction=fraction, message="x")

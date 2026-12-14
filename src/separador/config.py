@@ -1,8 +1,64 @@
 """Configurações e constantes do aplicativo (única fonte do nome e da versão)."""
 
+import os
+import sys
+from pathlib import Path
 from typing import Final
 
 from separador import __version__
+from separador.models import Precision
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 APP_VERSION: Final[str] = __version__
+
+# Áudio
+SAMPLE_RATE: Final[int] = 48000  # padrão do Vegas
+
+# Modelos de IA
+DEMUCS_MODEL: Final[str] = "htdemucs"
+WHISPER_MODELS: Final[dict[Precision, str]] = {
+    Precision.FAST: "small",
+    Precision.BALANCED: "medium",
+    Precision.MAX: "large-v3",
+}
+MIN_VRAM_GB: Final[dict[Precision, float]] = {
+    Precision.FAST: 2.0,
+    Precision.BALANCED: 4.0,
+    Precision.MAX: 6.0,
+}
+
+# Arquivos de saída
+OUTPUT_VOICE: Final[str] = "voz.wav"
+OUTPUT_BACKGROUND: Final[str] = "fundo.wav"
+OUTPUT_SUBTITLES: Final[str] = "legenda.srt"
+
+# Entrada
+SUPPORTED_VIDEO_EXTENSIONS: Final[tuple[str, ...]] = (
+    ".mp4",
+    ".mkv",
+    ".mov",
+    ".avi",
+    ".wav",
+    ".mp3",
+    ".flac",
+)
+
+
+def translated_subtitles_filename(language: str) -> str:
+    """Nome do arquivo da legenda traduzida, por exemplo "legenda.en.srt"."""
+    base = Path(OUTPUT_SUBTITLES)
+    return f"{base.stem}.{language}{base.suffix}"
+
+
+def app_data_dir() -> Path:
+    """Pasta de dados do aplicativo (só calcula o caminho; não cria a pasta).
+
+    Windows: %LOCALAPPDATA%/<APP_NAME>; outros sistemas: ~/.local/share/<APP_NAME>.
+    """
+    platform = sys.platform  # variável evita que o mypy descarte um dos ramos
+    if platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+    else:
+        base = Path.home() / ".local" / "share"
+    return base / APP_NAME

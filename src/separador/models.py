@@ -1,1 +1,215 @@
-"""Dataclasses tipadas que as etapas do pipeline trocam entre si."""
+"""Dataclasses tipadas que as etapas do pipeline trocam entre si.
+
+Todos os tempos são em segundos (float).
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import StrEnum, auto
+from pathlib import Path
+from typing import TypeAlias
+
+from separador.errors import InvalidDataError
+
+
+class Device(StrEnum):
+    """Dispositivo de processamento dos motores de IA."""
+
+    AUTO = auto()
+    CPU = auto()
+    CUDA = auto()
+
+
+class Precision(StrEnum):
+    """Nível de precisão (troca entre velocidade e qualidade)."""
+
+    FAST = auto()
+    BALANCED = auto()
+    MAX = auto()
+
+
+class StepName(StrEnum):
+    """Etapas do pipeline, na ordem em que são executadas."""
+
+    EXTRACT_AUDIO = auto()
+    SEPARATE = auto()
+    TRANSCRIBE = auto()
+    BUILD_SUBTITLES = auto()
+    TRANSLATE = auto()
+    EXPORT = auto()
+
+
+def _validate_time_range(start: float, end: float, what: str) -> None:
+    """Valida que o início não é negativo e que o fim não vem antes do início."""
+    if start < 0:
+        raise InvalidDataError(f"{what}: o início não pode ser negativo ({start}).")
+    if end < start:
+        raise InvalidDataError(f"{what}: o fim ({end}) não pode ser anterior ao início ({start}).")
+
+
+@dataclass(frozen=True, slots=True)
+class AudioTrack:
+    """Faixa de áudio encontrada no arquivo de entrada."""
+
+    index: int
+    codec: str
+    channels: int
+    sample_rate: int
+    title: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Word:
+    """Palavra transcrita, com tempos e confiança."""
+
+    text: str
+    start: float
+    end: float
+    probability: float
+
+    def __post_init__(self) -> None:
+        _validate_time_range(self.start, self.end, "Palavra")
+        if not 0 <= self.probability <= 1:
+            raise InvalidDataError(
+                f"Palavra: a probabilidade deve estar entre 0 e 1 ({self.probability})."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    """Trecho contínuo de fala transcrita."""
+
+    text: str
+    start: float
+    end: float
+    words: tuple[Word, ...]
+
+    def __post_init__(self) -> None:
+        _validate_time_range(self.start, self.end, "Segmento")
+
+
+@dataclass(frozen=True, slots=True)
+class Transcript:
+    """Resultado completo da transcrição."""
+
+    language: str
+    segments: tuple[Segment, ...]
+
+    @property
+    def words(self) -> tuple[Word, ...]:
+        """Todas as palavras de todos os segmentos, em ordem."""
+        return tuple(word for segment in self.segments for word in segment.words)
+
+
+@dataclass(frozen=True, slots=True)
+class Cue:
+    """Bloco de legenda (uma entrada do .srt)."""
+
+    index: int
+    start: float
+    end: float
+    lines: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if self.index < 1:
+            raise InvalidDataError(f"Legenda: o índice deve ser 1 ou maior ({self.index}).")
+        if not self.lines:
+            raise InvalidDataError("Legenda: o bloco precisa ter ao menos uma linha.")
+        if self.start < 0:
+            raise InvalidDataError(f"Legenda: o início não pode ser negativo ({self.start}).")
+        if self.end <= self.start:
+            raise InvalidDataError(
+                f"Legenda: o fim ({self.end}) deve ser posterior ao início ({self.start})."
+            )
+
+    @property
+    def text(self) -> str:
+        """Linhas do bloco unidas por quebra de linha."""
+        return "\n".join(self.lines)
+
+
+@dataclass(frozen=True, slots=True)
+class SubtitleRules:
+    """Regras de montagem das legendas."""
+
+    max_chars_per_line: int = 42
+    max_lines: int = 2
+    min_duration: float = 1.0
+    max_duration: float = 6.0
+    pause_split: float = 0.6
+
+    def __post_init__(self) -> None:
+        values = {
+            "máximo de caracteres por linha": self.max_chars_per_line,
+            "máximo de linhas": self.max_lines,
+            "duração mínima": self.min_duration,
+            "duração máxima": self.max_duration,
+            "pausa para quebra": self.pause_split,
+        }
+        for name, value in values.items():
+            if value <= 0:
+                raise InvalidDataError(f"Regras de legenda: {name} deve ser positivo ({value}).")
+        if self.min_duration >= self.max_duration:
+            raise InvalidDataError(
+                "Regras de legenda: a duração mínima deve ser menor que a máxima "
+                f"({self.min_duration} >= {self.max_duration})."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class OutputSelection:
+    """Quais arquivos de saída o usuário quer gerar."""
+
+    voice: bool = True
+    background: bool = True
+    subtitles: bool = True
+
+    def __post_init__(self) -> None:
+        if not (self.voice or self.background or self.subtitles):
+            raise InvalidDataError("Selecione ao menos uma saída: voz, fundo ou legenda.")
+
+
+@dataclass(frozen=True, slots=True)
+class JobConfig:
+    """Configuração de um processamento.
+
+    A existência dos arquivos não é validada aqui; isso cabe ao pipeline.
+    """
+
+    input_path: Path
+    output_dir: Path
+    audio_track: int | None = None
+    source_language: str | None = None
+    target_language: str | None = None
+    precision: Precision = Precision.BALANCED
+    device: Device = Device.AUTO
+    outputs: OutputSelection = field(default_factory=OutputSelection)
+    subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
+
+
+@dataclass(frozen=True, slots=True)
+class JobResult:
+    """Resultado de um processamento concluído."""
+
+    voice_path: Path | None
+    background_path: Path | None
+    subtitle_path: Path | None
+    translated_subtitle_path: Path | None
+    detected_language: str | None
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressEvent:
+    """Aviso de progresso emitido pelas etapas."""
+
+    step: StepName
+    fraction: float
+    message: str
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.fraction <= 1:
+            raise InvalidDataError(f"Progresso: a fração deve estar entre 0 e 1 ({self.fraction}).")
+
+
+ProgressCallback: TypeAlias = Callable[[ProgressEvent], None]
