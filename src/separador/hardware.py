@@ -1,8 +1,10 @@
 """Detecção de hardware (GPU NVIDIA e CPU) e escolha do dispositivo de processamento.
 
-As GPUs são lidas com o nvidia-smi, que vem junto com o driver da NVIDIA; este
-módulo não depende de torch. Sem nvidia-smi, ou se ele falhar, considera-se que
-não há GPU e o processamento usa a CPU.
+As GPUs são lidas com o nvidia-smi, que vem junto com o driver da NVIDIA. Sem
+nvidia-smi, ou se ele falhar, considera-se que não há GPU e o processamento usa
+a CPU. Antes de escolher CUDA, choose_device confirma que o PyTorch consegue
+usar a GPU (import lazy do torch, com resultado em cache), porque a placa pode
+existir e mesmo assim ser incompatível com o driver ou com a versão do PyTorch.
 
 Atenção para os próximos passos: a decisão de choose_device é apenas a inicial,
 baseada na VRAM total. Os motores (passos 1.3 e 1.4) ainda devem tratar falta
@@ -13,6 +15,7 @@ import functools
 import logging
 import os
 import subprocess
+from types import ModuleType
 
 from separador import config
 from separador.errors import InvalidDataError
@@ -113,6 +116,7 @@ def detect_hardware() -> HardwareInfo:
 def clear_hardware_cache() -> None:
     """Esquece o resultado guardado de detect_hardware (usado nos testes)."""
     _detect_hardware_cached.cache_clear()
+    _torch_cuda_problem.cache_clear()
 
 
 @functools.cache
@@ -166,4 +170,42 @@ def _gpu_problem(gpu: GpuInfo | None, precision: Precision) -> str | None:
             f"A GPU {gpu.name} tem {gpu.total_vram_gb:.1f} GB de VRAM, e a precisão "
             f"{label} precisa de pelo menos {required:.1f} GB."
         )
+    torch_problem = _torch_cuda_problem()
+    if torch_problem is not None:
+        return f"A GPU {gpu.name} foi encontrada, mas {torch_problem}"
     return None
+
+
+# --- Compatibilidade do PyTorch com a GPU -----------------------------------------
+
+_INCOMPATIBLE = "não é compatível com esta versão. Atualize o driver da NVIDIA."
+
+
+@functools.cache
+def _torch_cuda_problem() -> str | None:
+    """Por que o PyTorch não consegue usar a GPU (fim de frase), ou None se consegue."""
+    try:
+        torch = _import_torch()
+    except ImportError as exc:
+        logger.warning("PyTorch indisponível: %s", exc)
+        return "o PyTorch não está instalado. Reinstale o aplicativo."
+    if torch.version.cuda is None:
+        logger.warning("PyTorch %s foi instalado sem suporte a CUDA.", torch.__version__)
+        return "esta instalação do PyTorch não tem suporte a CUDA. Reinstale o aplicativo."
+    if not torch.cuda.is_available():
+        logger.warning("torch.cuda.is_available() é False (CUDA %s).", torch.version.cuda)
+        return _INCOMPATIBLE
+    try:
+        torch.zeros(1, device="cuda")
+        torch.cuda.synchronize()
+    except Exception as exc:  # o PyTorch lança tipos variados conforme a falha
+        logger.warning("Falha na alocação de teste na GPU: %s", exc)
+        return _INCOMPATIBLE
+    return None
+
+
+def _import_torch() -> ModuleType:
+    """Importa o torch só quando preciso (ele demora para carregar)."""
+    import torch
+
+    return torch

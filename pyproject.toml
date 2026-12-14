@@ -7,7 +7,30 @@ authors = [
     { name = "patri", email = "129524940+PwSchwartz@users.noreply.github.com" }
 ]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "demucs>=4.1.0",
+    "julius>=0.2.8",
+    "numpy>=2",
+    "soundfile>=0.14.0",
+    "torch>=2.15",
+]
+
+[tool.uv]
+# O app mira Windows (Vegas, .exe na v2); Linux fica por conveniência. Sem macOS Intel,
+# que obrigaria a usar torch < 2.3 e numpy < 2 por causa do demucs.
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
+
+# Wheels do PyTorch com CUDA 13.2 (torch 2.15, estável em dez/2026; driver NVIDIA >= 580).
+# explicit = true: este índice só é usado para os pacotes listados em [tool.uv.sources].
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
@@ -38,6 +61,11 @@ strict = true
 files = ["src"]
 mypy_path = "src"
 
+# Pacotes de terceiros sem tipos (sem py.typed nem stubs). Só isso é relaxado.
+[[tool.mypy.overrides]]
+module = ["soundfile"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # "-ra" lista pulados (s), falhas (f), erros (E) e xfail/xpass. Não acrescente "-rs":
@@ -46,4 +74,5 @@ addopts = "-ra"
 markers = [
     "ffmpeg: testes de integração que precisam do FFmpeg instalado (pulados se ausente)",
     "gpu: testes de integração que precisam do nvidia-smi (pulados se ausente)",
+    "models: testes com modelos de IA reais (baixam os pesos na primeira execução)",
 ]

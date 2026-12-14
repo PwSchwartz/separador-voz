@@ -86,3 +86,22 @@ def app_data_dir() -> Path:
     else:
         base = Path.home() / ".local" / "share"
     return base / APP_NAME
+
+
+# Pesos dos modelos baixados (caches do Hugging Face Hub e do torch.hub apontam para cá).
+MODELS_DIR: Final[Path] = app_data_dir() / "models"
+
+# Separação (Demucs)
+DEMUCS_VOICE_STEM: Final[str] = "vocals"  # os demais stems somados formam o fundo
+# Janela que o modelo processa de cada vez, em segundos. 7,8 s é o máximo (e o padrão)
+# do htdemucs; valores menores usam menos VRAM, com qualidade um pouco menor.
+DEMUCS_SEGMENT_SECONDS: Final[float] = 7.8
+# Sobreposição entre essas janelas internas (0,25 = padrão do demucs).
+DEMUCS_OVERLAP: Final[float] = 0.25
+# Deslocamentos aleatórios por janela (padrão do demucs). Mais = um pouco melhor e mais lento.
+DEMUCS_SHIFTS: Final[int] = 1
+# Trecho lido, separado e gravado por vez: limita o uso de memória em gravações longas
+# e define a frequência do progresso e do cancelamento.
+SEPARATION_CHUNK_SECONDS: Final[float] = 30.0
+# Sobreposição entre trechos, unida com crossfade linear (esconde as emendas).
+SEPARATION_CHUNK_OVERLAP_SECONDS: Final[float] = 2.0

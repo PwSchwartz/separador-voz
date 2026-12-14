@@ -5,6 +5,7 @@ from collections.abc import Iterator
 import pytest
 
 from separador import hardware
+from separador.models import Device, Precision
 
 pytestmark = pytest.mark.gpu
 
@@ -27,3 +28,8 @@ def test_detect_hardware_real_data_is_consistent() -> None:
         assert gpu.total_vram_gb > 0
         assert 0 <= gpu.free_vram_gb <= gpu.total_vram_gb
     assert info.best_gpu in info.gpus
+
+
+def test_choose_device_real_torch_uses_gpu() -> None:
+    decision = hardware.choose_device(Device.AUTO, Precision.FAST, hardware.detect_hardware())
+    assert decision.device is Device.CUDA, decision.reason

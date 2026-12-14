@@ -3,6 +3,7 @@
 import os
 import subprocess
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,50 @@ def gpu_with_vram(total_gb: float, index: int = 0) -> GpuInfo:
 
 def hardware_with(*gpus: GpuInfo) -> HardwareInfo:
     return HardwareInfo(gpus=gpus, cpu_count=8)
+
+
+class FakeTorch:
+    """Imitação mínima do módulo torch para a verificação de CUDA."""
+
+    def __init__(
+        self,
+        cuda_version: str | None = "13.2",
+        available: bool = True,
+        allocation_error: Exception | None = None,
+    ) -> None:
+        self.__version__ = "2.15.0"
+        self.version = SimpleNamespace(cuda=cuda_version)
+        self.cuda = SimpleNamespace(is_available=lambda: available, synchronize=lambda: None)
+        self._allocation_error = allocation_error
+        self.allocations: list[str] = []
+
+    def zeros(self, size: int, device: str) -> None:
+        self.allocations.append(device)
+        if self._allocation_error is not None:
+            raise self._allocation_error
+
+
+class TorchImporter:
+    """Substituto de hardware._import_torch que conta as chamadas."""
+
+    def __init__(self, torch: FakeTorch | None = None, error: ImportError | None = None) -> None:
+        self.torch = torch or FakeTorch()
+        self.error = error
+        self.calls = 0
+
+    def __call__(self) -> FakeTorch:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.torch
+
+
+@pytest.fixture(autouse=True)
+def torch_ok(monkeypatch: pytest.MonkeyPatch) -> TorchImporter:
+    """Por padrão, o PyTorch simulado usa a GPU sem problemas."""
+    importer = TorchImporter()
+    monkeypatch.setattr(hardware, "_import_torch", importer)
+    return importer
 
 
 # --- Parse do CSV -------------------------------------------------------------------
@@ -231,3 +276,73 @@ def test_cpu_requested() -> None:
     assert decision.device is Device.CPU
     assert decision.gpu is None
     assert decision.reason == "Escolhido pelo usuário."
+
+
+# --- Compatibilidade do PyTorch com a GPU -----------------------------------------
+
+
+def test_torch_allocation_is_tested_on_cuda(torch_ok: TorchImporter) -> None:
+    decision = hardware.choose_device(Device.AUTO, Precision.FAST, hardware_with(gpu_with_vram(8)))
+    assert decision.device is Device.CUDA
+    assert torch_ok.torch.allocations == ["cuda"]
+
+
+@pytest.mark.parametrize(
+    ("importer", "expected"),
+    [
+        (TorchImporter(error=ImportError("sem torch")), "o PyTorch não está instalado"),
+        (TorchImporter(FakeTorch(cuda_version=None)), "não tem suporte a CUDA"),
+        (
+            TorchImporter(FakeTorch(available=False)),
+            "não é compatível com esta versão. Atualize o driver da NVIDIA.",
+        ),
+        (
+            TorchImporter(FakeTorch(allocation_error=RuntimeError("no kernel image"))),
+            "não é compatível com esta versão. Atualize o driver da NVIDIA.",
+        ),
+    ],
+    ids=["sem-torch", "torch-sem-cuda", "cuda-indisponivel", "alocacao-falha"],
+)
+@pytest.mark.parametrize("requested", [Device.AUTO, Device.CUDA])
+def test_gpu_unusable_by_torch_falls_back_to_cpu(
+    importer: TorchImporter,
+    expected: str,
+    requested: Device,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(hardware, "_import_torch", importer)
+    gpu = gpu_with_vram(8.0)
+    decision = hardware.choose_device(requested, Precision.FAST, hardware_with(gpu))
+    assert decision.device is Device.CPU
+    assert decision.gpu is None
+    assert f"A GPU {gpu.name} foi encontrada, mas" in decision.reason
+    assert expected in decision.reason
+    assert decision.reason.endswith("Usando a CPU.")
+    assert any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_torch_check_is_cached(torch_ok: TorchImporter) -> None:
+    hw = hardware_with(gpu_with_vram(8.0))
+    hardware.choose_device(Device.AUTO, Precision.FAST, hw)
+    hardware.choose_device(Device.AUTO, Precision.MAX, hw)
+    assert torch_ok.calls == 1
+    hardware.clear_hardware_cache()
+    hardware.choose_device(Device.AUTO, Precision.FAST, hw)
+    assert torch_ok.calls == 2
+
+
+@pytest.mark.parametrize(
+    ("requested", "hw"),
+    [
+        (Device.AUTO, hardware_with()),
+        (Device.AUTO, hardware_with(gpu_with_vram(1.0))),
+        (Device.CPU, hardware_with(gpu_with_vram(8.0))),
+    ],
+    ids=["sem-gpu", "pouca-vram", "cpu-pedida"],
+)
+def test_torch_not_imported_when_gpu_is_not_an_option(
+    requested: Device, hw: HardwareInfo, torch_ok: TorchImporter
+) -> None:
+    hardware.choose_device(requested, Precision.FAST, hw)
+    assert torch_ok.calls == 0
