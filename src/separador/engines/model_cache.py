@@ -31,6 +31,10 @@ def route_huggingface_logs() -> None:
     A biblioteca instala um handler próprio que escreve direto no stderr; sem ele, os
     registros seguem para o logger raiz (arquivo de log e console, conforme a interface).
     """
+    # O handler é instalado quando este módulo é importado: importá-lo antes garante
+    # que ele já exista aqui e não apareça depois.
+    import huggingface_hub.utils.logging  # noqa: F401
+
     hf_logger = logging.getLogger(config.HUGGINGFACE_LOGGER)
     for handler in list(hf_logger.handlers):
         if type(handler) is logging.StreamHandler:

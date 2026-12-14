@@ -28,3 +28,9 @@ def test_huggingface_stderr_handler_is_removed(hf_logger: logging.Logger) -> Non
     assert own_stderr not in hf_logger.handlers
     assert other in hf_logger.handlers
     assert issubclass(log_file, logging.StreamHandler)
+
+
+def test_handler_installed_on_import_is_removed(hf_logger: logging.Logger) -> None:
+    # O huggingface_hub instala o handler ao importar utils.logging; a função cuida disso.
+    route_huggingface_logs()
+    assert not [h for h in hf_logger.handlers if type(h) is logging.StreamHandler]
