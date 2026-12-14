@@ -13,6 +13,7 @@ dependencies = [
     "julius>=0.2.8",
     "numpy>=2",
     "nvidia-cublas-cu12>=12.9,<12.9.3",
+    "pyside6>=6.12.1",
     "soundfile>=0.14.0",
     "torch>=2.15",
     "typer>=0.29.3",
@@ -20,6 +21,9 @@ dependencies = [
 
 [project.scripts]
 separador = "separador.cli:app"
+
+[project.gui-scripts]
+separador-gui = "separador.gui.app:main"
 
 [tool.uv]
 # O app mira Windows (Vegas, .exe na v2); Linux fica por conveniência. Sem macOS Intel,
@@ -48,6 +52,7 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    "pytest-qt>=4.5.0",
     "ruff>=0.17.7",
 ]
 

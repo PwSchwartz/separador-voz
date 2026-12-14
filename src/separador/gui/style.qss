@@ -1,0 +1,238 @@
+/* Tema escuro do Separador de Voz e Legendas.
+   @ICONS@ é trocado pela pasta de ícones do pacote ao carregar (gui/app.py).
+   Fundo #111317, cartões #1A1D23 (borda #2A2E36), texto #ECEEF1, secundário #A5ABB5,
+   destaque laranja #F2A33A (texto #1A1207), concluído #5CC98B, avisos #F2C94C. */
+
+* {
+    font-family: "Segoe UI";
+    font-size: 10pt;
+    color: #ECEEF1;
+}
+
+QMainWindow, QWidget#page, QScrollArea#scroll, QDialog {
+    background: #111317;
+}
+
+QScrollArea#scroll > QWidget > QWidget {
+    background: #111317;
+}
+
+/* Cabeçalho */
+QLabel#appTitle {
+    font-size: 20pt;
+    font-weight: 600;
+}
+QLabel#appSubtitle {
+    font-size: 11pt;
+    color: #A5ABB5;
+}
+
+/* Cartões */
+QFrame#card {
+    background: #1A1D23;
+    border: 1px solid #2A2E36;
+    border-radius: 12px;
+}
+QFrame#card QLabel {
+    background: transparent;
+}
+QFrame#card[role="done"] {
+    border: 1px solid #5CC98B;
+}
+QFrame#card QLabel#cardNumber {
+    background: #F2A33A;
+    color: #1A1207;
+    font-weight: 700;
+    border-radius: 11px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+    qproperty-alignment: AlignCenter;
+}
+QLabel#cardTitle {
+    font-size: 12pt;
+    font-weight: 600;
+}
+QLabel[role="secondary"] {
+    color: #A5ABB5;
+}
+QLabel[role="warning"] {
+    color: #F2C94C;
+}
+QLabel#videoName {
+    font-weight: 600;
+}
+
+/* Área de arrastar e soltar */
+QFrame#dropArea {
+    background: #15171C;
+    border: 2px dashed #2A2E36;
+    border-radius: 10px;
+}
+QFrame#dropArea[dragging="true"] {
+    border-color: #F2A33A;
+    background: #1F1A12;
+}
+QLabel#dropTitle {
+    font-size: 11pt;
+    font-weight: 600;
+}
+
+/* Botões */
+QPushButton {
+    background: #23272F;
+    border: 1px solid #2A2E36;
+    border-radius: 8px;
+    padding: 7px 14px;
+}
+QPushButton:hover {
+    border-color: #3A404B;
+    background: #2A2F38;
+}
+QPushButton:disabled {
+    color: #5D636D;
+    background: #1C1F25;
+}
+QPushButton#primary {
+    background: #F2A33A;
+    color: #1A1207;
+    border: none;
+    font-size: 12pt;
+    font-weight: 700;
+}
+QPushButton#primary:hover {
+    background: #F5B55F;
+}
+QPushButton#primary:disabled {
+    background: #4A3B25;
+    color: #8C7A5E;
+}
+
+/* Botões alternados (precisão) */
+QWidget#segmented QPushButton {
+    border-radius: 0;
+    padding: 7px 10px;
+}
+QWidget#segmented QPushButton[segment="first"] {
+    border-top-left-radius: 8px;
+    border-bottom-left-radius: 8px;
+}
+QWidget#segmented QPushButton[segment="last"] {
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+}
+QWidget#segmented QPushButton:checked {
+    background: #F2A33A;
+    color: #1A1207;
+    border-color: #F2A33A;
+    font-weight: 600;
+}
+
+/* Campos */
+QComboBox, QSpinBox, QPlainTextEdit {
+    background: #23272F;
+    border: 1px solid #2A2E36;
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 26px;
+}
+QComboBox::down-arrow {
+    image: url(@ICONS@/chevron-down.svg);
+    width: 14px;
+    height: 14px;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    border: none;
+    background: transparent;
+    width: 22px;
+}
+QSpinBox::up-arrow {
+    image: url(@ICONS@/chevron-up.svg);
+    width: 12px;
+    height: 12px;
+}
+QSpinBox::down-arrow {
+    image: url(@ICONS@/chevron-down.svg);
+    width: 12px;
+    height: 12px;
+}
+QComboBox:disabled, QSpinBox:disabled {
+    color: #5D636D;
+}
+QComboBox QAbstractItemView {
+    background: #23272F;
+    selection-background-color: #F2A33A;
+    selection-color: #1A1207;
+}
+QCheckBox, QRadioButton {
+    spacing: 7px;
+    background: transparent;
+}
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    background: #23272F;
+    border: 1px solid #3A404B;
+}
+QCheckBox::indicator {
+    border-radius: 4px;
+}
+QRadioButton::indicator {
+    border-radius: 9px;
+}
+QCheckBox::indicator:checked {
+    background: #F2A33A;
+    border-color: #F2A33A;
+    image: url(@ICONS@/check.svg);
+}
+QRadioButton::indicator:checked {
+    border-color: #F2A33A;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+        stop: 0 #F2A33A, stop: 0.45 #F2A33A, stop: 0.55 #23272F, stop: 1 #23272F);
+}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
+    border-color: #2A2E36;
+}
+QCheckBox:disabled, QRadioButton:disabled {
+    color: #5D636D;
+}
+
+/* Progresso */
+QProgressBar {
+    background: #23272F;
+    border: none;
+    border-radius: 5px;
+    max-height: 10px;
+}
+QProgressBar::chunk {
+    background: #F2A33A;
+    border-radius: 5px;
+}
+QLabel#stepIcon[state="waiting"], QLabel#stepIcon[state="skipped"] {
+    color: #5D636D;
+}
+QLabel#stepIcon[state="running"] {
+    color: #F2A33A;
+}
+QLabel#stepIcon[state="done"] {
+    color: #5CC98B;
+    font-weight: 700;
+}
+QLabel#stepIcon[state="interrupted"] {
+    color: #E5675C;
+}
+QLabel#stepTitle[state="skipped"] {
+    color: #5D636D;
+}
+QLabel#stepTitle[state="running"] {
+    font-weight: 600;
+}
+
+/* Diálogo de erro */
+QLabel#errorMessage {
+    font-size: 11pt;
+}

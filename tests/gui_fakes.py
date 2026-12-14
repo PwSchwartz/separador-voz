@@ -1,0 +1,156 @@
+"""Pipeline, hardware, leitura de vídeo e diálogos falsos para os testes da interface."""
+
+import threading
+from pathlib import Path
+
+from PySide6.QtWidgets import QWidget
+
+from separador.cancellation import CancelToken
+from separador.errors import ProcessingCancelled, SeparadorError
+from separador.gui.dialogs import Dialogs
+from separador.models import (
+    AudioTrack,
+    Device,
+    DeviceDecision,
+    GpuInfo,
+    HardwareInfo,
+    JobConfig,
+    JobResult,
+    MediaInfo,
+    Precision,
+    ProgressCallback,
+    ProgressEvent,
+    StepName,
+)
+
+WAIT_TIMEOUT = 10.0  # segundos; evita travar a suíte se um teste der errado
+GPU = GpuInfo(0, "GPU de teste", 8.0, 7.5, "999.99")
+HARDWARE = HardwareInfo(gpus=(GPU,), cpu_count=8)
+GPU_REASON = "GPU de teste com VRAM suficiente."
+
+PROGRESS = (
+    ProgressEvent(StepName.EXTRACT_AUDIO, 0.5, 0.05, "Extraindo o áudio…"),
+    ProgressEvent(StepName.SEPARATE, 0.5, 0.3, "Separando voz e fundo…"),
+    ProgressEvent(StepName.TRANSCRIBE, 0.5, 0.6, "Transcrevendo a fala…"),
+)
+
+
+def make_result(job: JobConfig, warnings: tuple[str, ...] = ()) -> JobResult:
+    folder = job.output_dir / job.input_path.stem
+    return JobResult(
+        voice_path=folder / "voz.wav" if job.outputs.voice else None,
+        background_path=folder / "fundo.wav" if job.outputs.background else None,
+        subtitle_path=folder / "legenda.srt" if job.outputs.subtitles else None,
+        translated_subtitle_path=None,
+        detected_language="en",
+        elapsed_seconds=7.29,
+        output_folder=folder,
+        device_used=Device.CUDA,
+        warnings=warnings,
+        step_seconds={StepName.SEPARATE: 1.0},
+    )
+
+
+def two_tracks() -> MediaInfo:
+    return MediaInfo(
+        duration=15.0,
+        audio_tracks=(
+            AudioTrack(0, "aac", 2, 48000, "Jogo"),
+            AudioTrack(1, "aac", 2, 48000, None),
+        ),
+    )
+
+
+def one_track() -> MediaInfo:
+    return MediaInfo(duration=75.0, audio_tracks=(AudioTrack(0, "aac", 2, 48000, None),))
+
+
+def fake_choose_device(
+    requested: Device, precision: Precision, hardware: HardwareInfo
+) -> DeviceDecision:
+    if requested is Device.CPU or not hardware.gpus:
+        return DeviceDecision(Device.CPU, None, "Escolhido pelo usuário.")
+    return DeviceDecision(Device.CUDA, hardware.gpus[0], GPU_REASON)
+
+
+class FakePipeline:
+    """Pipeline falso; `mode` escolhe o desfecho.
+
+    "ok" termina com sucesso; "fail" lança SeparadorError; "bug" lança RuntimeError;
+    "cancel" lança ProcessingCancelled; "wait" emite o progresso e espera o
+    cancelamento (ou `release`), lançando então `after_cancel`.
+    """
+
+    def __init__(self, mode: str = "ok") -> None:
+        self.mode = mode
+        self.jobs: list[JobConfig] = []
+        self.warnings: tuple[str, ...] = ()
+        self.after_cancel: SeparadorError = ProcessingCancelled("Cancelado.")
+        self.release = threading.Event()
+
+    def run(self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken) -> JobResult:
+        self.jobs.append(job)
+        for event in PROGRESS:
+            on_progress(event)
+        if self.mode == "fail":
+            raise SeparadorError("Não foi possível separar a voz.", "CUDA error 999")
+        if self.mode == "bug":
+            raise RuntimeError("bug interno")
+        if self.mode == "cancel":
+            raise ProcessingCancelled("Cancelado.")
+        if self.mode == "wait":
+            while not cancel.is_cancelled and not self.release.is_set():
+                threading.Event().wait(0.01)
+            if cancel.is_cancelled:
+                raise self.after_cancel
+        return make_result(job, self.warnings)
+
+
+class FakeMedia:
+    """Leitura de vídeo falsa: devolve `infos[path]` ou lança o erro de `errors[path]`.
+
+    Os caminhos em `held` só respondem depois de `release.set()`.
+    """
+
+    def __init__(self) -> None:
+        self.infos: dict[Path, MediaInfo] = {}
+        self.errors: dict[Path, SeparadorError] = {}
+        self.held: set[Path] = set()
+        self.release = threading.Event()
+        self.calls: list[Path] = []
+
+    def __call__(self, path: Path) -> MediaInfo:
+        self.calls.append(path)
+        if path in self.held:
+            self.release.wait(WAIT_TIMEOUT)
+        if path in self.errors:
+            raise self.errors[path]
+        return self.infos.get(path, two_tracks())
+
+
+class FakeDialogs(Dialogs):
+    """Diálogos simulados: respostas pré-definidas e registro das chamadas."""
+
+    def __init__(self) -> None:
+        self.video: Path | None = None
+        self.folder: Path | None = None
+        self.confirm = True
+        self.errors: list[tuple[SeparadorError, Path | None]] = []
+        self.confirmations = 0
+        self.opened: list[Path] = []
+
+    def choose_video(self, parent: QWidget) -> Path | None:
+        return self.video
+
+    def choose_folder(self, parent: QWidget, start: Path | None) -> Path | None:
+        return self.folder
+
+    def show_error(self, parent: QWidget, error: SeparadorError, log_path: Path | None) -> None:
+        self.errors.append((error, log_path))
+
+    def confirm_close(self, parent: QWidget) -> bool:
+        self.confirmations += 1
+        return self.confirm
+
+    def open_folder(self, folder: Path) -> None:
+        self.opened.append(folder)

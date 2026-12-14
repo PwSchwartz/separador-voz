@@ -48,6 +48,23 @@ OUTPUT_VOICE: Final[str] = "voz.wav"
 OUTPUT_BACKGROUND: Final[str] = "fundo.wav"
 OUTPUT_SUBTITLES: Final[str] = "legenda.srt"
 
+# Idiomas da fala oferecidos na interface gráfica (código do Whisper → nome).
+SPOKEN_LANGUAGES: Final[dict[str, str]] = {
+    "pt": "Português",
+    "en": "Inglês",
+    "es": "Espanhol",
+    "ja": "Japonês",
+    "fr": "Francês",
+    "de": "Alemão",
+    "it": "Italiano",
+    "ko": "Coreano",
+    "zh": "Chinês",
+    "ru": "Russo",
+}
+# Limites dos campos "Máx. de caracteres por linha" e "Linhas por bloco" da interface.
+GUI_MAX_CHARS_RANGE: Final[tuple[int, int]] = (10, 80)
+GUI_MAX_LINES_RANGE: Final[tuple[int, int]] = (1, 3)
+
 # Pipeline
 # Motores usados por padrão (nomes do registro em engines/defaults.py).
 DEFAULT_SEPARATOR: Final[str] = "demucs"

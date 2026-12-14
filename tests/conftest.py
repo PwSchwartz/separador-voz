@@ -1,5 +1,6 @@
 """Configuração comum dos testes."""
 
+import os
 import shutil
 from collections.abc import Callable
 
@@ -7,6 +8,9 @@ import pytest
 
 from separador.errors import FFmpegNotFoundError
 from separador.media.ffmpeg import find_ffmpeg, find_ffprobe
+
+# Testes de interface sem abrir janelas (precisa valer antes de criar a QApplication).
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 def ffmpeg_available() -> bool:

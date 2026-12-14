@@ -1,0 +1,554 @@
+"""Janela principal: monta os cartões e liga os widgets ao controller."""
+
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QResizeEvent
+from PySide6.QtWidgets import (
+    QBoxLayout,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from separador import config
+from separador.errors import SeparadorError
+from separador.gui.controller import (
+    DISPLAYED_STEPS,
+    Controller,
+    ScreenState,
+    steps_to_run,
+    track_options,
+    validation_problem,
+)
+from separador.gui.dialogs import Dialogs
+from separador.gui.widgets import (
+    Card,
+    DropArea,
+    SegmentedChoice,
+    StepList,
+    secondary_label,
+    set_style_property,
+    wrappable_path,
+)
+from separador.models import (
+    Device,
+    JobResult,
+    MediaInfo,
+    Precision,
+    ProgressEvent,
+)
+
+logger = logging.getLogger(__name__)
+
+SUBTITLE = "Voz, fundo e legenda .srt para editar no Vegas"
+STACK_BELOW_WIDTH = 940  # abaixo desta largura, as colunas ficam uma sobre a outra
+MINIMUM_SIZE = (520, 640)
+INITIAL_SIZE = (1120, 860)
+PROGRESS_STEPS = 1000  # resolução da barra de progresso
+CHECKING_GPU = "Verificando GPU…"
+DEVICE_LABELS: dict[Device, str] = {Device.CUDA: "GPU (CUDA)", Device.CPU: "CPU"}
+PRECISION_OPTIONS: list[tuple[str, object]] = [
+    ("Rápida", Precision.FAST),
+    ("Equilibrada", Precision.BALANCED),
+    ("Máxima", Precision.MAX),
+]
+
+
+def format_clock(seconds: float) -> str:
+    """Tempo no formato M:SS ou H:MM:SS."""
+    hours, rest = divmod(round(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def format_seconds(seconds: float) -> str:
+    """Tempo legível: "7,3 s" ou "2 min 05 s"."""
+    if seconds < 60:
+        return f"{seconds:.1f} s".replace(".", ",")
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes} min {rest:02d} s"
+
+
+class MainWindow(QMainWindow):
+    """Tela de um vídeo por vez: escolher, configurar, processar e ver o resultado."""
+
+    def __init__(
+        self,
+        controller: Controller,
+        dialogs: Dialogs | None = None,
+        log_path: Path | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._controller = controller
+        self._dialogs = dialogs or Dialogs()
+        self._log_path = log_path
+        self._video: Path | None = None
+        self._media: MediaInfo | None = None
+        self._output_dir: Path | None = None
+        self._result: JobResult | None = None
+        self._close_when_idle = False
+        self._elapsed = QElapsedTimer()
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._update_elapsed)
+        self.setWindowTitle(config.APP_NAME)
+        self.setMinimumSize(*MINIMUM_SIZE)
+        self.resize(*INITIAL_SIZE)
+        self._build()
+        self._connect()
+        self._reset_progress()
+
+    # --- Montagem ----------------------------------------------------------------------
+
+    def _build(self) -> None:
+        page = QWidget()
+        page.setObjectName("page")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(28, 22, 28, 28)
+        layout.setSpacing(18)
+        layout.addWidget(self._build_header())
+        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.columns.setSpacing(18)
+        left = QVBoxLayout()
+        left.setSpacing(18)
+        left.addWidget(self._build_video_card())
+        left.addWidget(self._build_subtitle_card())
+        left.addStretch()
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        right.addWidget(self._build_output_card())
+        right.addWidget(self._build_process_button())
+        right.addWidget(self.validation_hint)
+        right.addWidget(self._build_progress_card())
+        right.addWidget(self._build_result_card())
+        right.addStretch()
+        self.columns.addLayout(left, 1)
+        self.columns.addLayout(right, 1)
+        layout.addLayout(self.columns)
+        scroll = QScrollArea()
+        scroll.setObjectName("scroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(page)
+        self.setCentralWidget(scroll)
+
+    def _build_header(self) -> QWidget:
+        header = QWidget()
+        layout = QVBoxLayout(header)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        title = QLabel(config.APP_NAME)
+        title.setObjectName("appTitle")
+        subtitle = QLabel(SUBTITLE)
+        subtitle.setObjectName("appSubtitle")
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        return header
+
+    def _build_video_card(self) -> Card:
+        card = Card("Vídeo", "1")
+        self.drop_area = DropArea()
+        self.choose_button = QPushButton("Escolher arquivo")
+        self.video_name = QLabel()
+        self.video_name.setObjectName("videoName")
+        self.video_name.setWordWrap(True)
+        self.video_info = secondary_label()
+        self.track_combo = QComboBox()
+        self.video_details = QWidget()
+        details = QFormLayout(self.video_details)
+        details.setContentsMargins(0, 4, 0, 0)
+        details.addRow(self.video_name)
+        details.addRow(self.video_info)
+        details.addRow("Faixa de áudio a processar", self.track_combo)
+        self.video_details.setVisible(False)
+        card.add(self.drop_area)
+        card.add(self.choose_button)
+        card.add(self.video_details)
+        return card
+
+    def _build_subtitle_card(self) -> Card:
+        card = Card("Legenda", "2")
+        form = QFormLayout()
+        form.setVerticalSpacing(12)
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("Detectar automaticamente", None)
+        for code, name in config.SPOKEN_LANGUAGES.items():
+            self.language_combo.addItem(name, code)
+        self.translate_combo = QComboBox()
+        self.translate_combo.addItem("Não traduzir")
+        self.translate_combo.setEnabled(False)
+        self.translate_combo.setToolTip("Disponível numa próxima versão")
+        self.precision = SegmentedChoice(PRECISION_OPTIONS)
+        self.precision.set_value(Precision.BALANCED)
+        precision_box = QVBoxLayout()
+        precision_box.setSpacing(4)
+        precision_box.addWidget(self.precision)
+        precision_box.addWidget(secondary_label("Mais precisão = processamento mais lento"))
+        self.max_chars = QSpinBox()
+        self.max_chars.setRange(*config.GUI_MAX_CHARS_RANGE)
+        self.max_chars.setValue(ScreenState().max_chars)
+        self.max_lines = QSpinBox()
+        self.max_lines.setRange(*config.GUI_MAX_LINES_RANGE)
+        self.max_lines.setValue(ScreenState().max_lines)
+        form.addRow("Idioma da fala", self.language_combo)
+        form.addRow("Traduzir legenda para", self.translate_combo)
+        form.addRow("Precisão da transcrição", precision_box)
+        form.addRow("Máx. de caracteres por linha", self.max_chars)
+        form.addRow("Linhas por bloco", self.max_lines)
+        card.add(form)
+        return card
+
+    def _build_output_card(self) -> Card:
+        card = Card("Saída", "3")
+        checks = QHBoxLayout()
+        self.voice_check = QCheckBox(config.OUTPUT_VOICE)
+        self.background_check = QCheckBox(config.OUTPUT_BACKGROUND)
+        self.subtitles_check = QCheckBox(config.OUTPUT_SUBTITLES)
+        for check in (self.voice_check, self.background_check, self.subtitles_check):
+            check.setChecked(True)
+            checks.addWidget(check)
+        checks.addStretch()
+        card.add(checks)
+        folder_row = QHBoxLayout()
+        self.output_dir_label = secondary_label()
+        self.change_dir_button = QPushButton("Alterar")
+        folder_row.addWidget(self.output_dir_label, 1)
+        folder_row.addWidget(self.change_dir_button)
+        card.add(QLabel("Pasta de saída"))
+        card.add(folder_row)
+        card.add(QLabel("Processar com"))
+        devices = QHBoxLayout()
+        self.device_group = QButtonGroup(self)
+        self.device_buttons: dict[Device, QRadioButton] = {}
+        for device, label in (
+            (Device.AUTO, "Automático"),
+            (Device.CUDA, "GPU"),
+            (Device.CPU, "CPU"),
+        ):
+            button = QRadioButton(label)
+            self.device_group.addButton(button)
+            self.device_buttons[device] = button
+            devices.addWidget(button)
+        devices.addStretch()
+        self.device_buttons[Device.AUTO].setChecked(True)
+        card.add(devices)
+        self.device_reason = secondary_label(CHECKING_GPU)
+        card.add(self.device_reason)
+        return card
+
+    def _build_process_button(self) -> QPushButton:
+        self.process_button = QPushButton("Processar")
+        self.process_button.setObjectName("primary")
+        self.process_button.setMinimumHeight(48)
+        self.process_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.validation_hint = secondary_label()
+        return self.process_button
+
+    def _build_progress_card(self) -> Card:
+        card = Card("Progresso")
+        self.step_list = StepList(DISPLAYED_STEPS)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, PROGRESS_STEPS)
+        self.progress_bar.setTextVisible(False)
+        self.step_message = QLabel()
+        self.step_message.setWordWrap(True)
+        self.elapsed_label = secondary_label("0:00")
+        self.cancel_button = QPushButton("Cancelar")
+        self.cancel_button.setEnabled(False)
+        status = QHBoxLayout()
+        status.addWidget(self.step_message, 1)
+        status.addWidget(self.elapsed_label)
+        card.add(self.step_list)
+        card.add(self.progress_bar)
+        card.add(status)
+        card.add(self.cancel_button)
+        return card
+
+    def _build_result_card(self) -> Card:
+        self.result_card = Card("Concluído")
+        self.result_card.setProperty("role", "done")
+        self.result_grid = QFormLayout()
+        self.result_folder = QLabel()
+        self.result_folder.setWordWrap(True)
+        self.result_files = QLabel()
+        self.result_language = QLabel()
+        self.result_device = QLabel()
+        self.result_time = QLabel()
+        self.result_grid.addRow("Pasta", self.result_folder)
+        self.result_grid.addRow("Arquivos", self.result_files)
+        self.result_grid.addRow("Idioma", self.result_language)
+        self.result_grid.addRow("Dispositivo", self.result_device)
+        self.result_grid.addRow("Tempo", self.result_time)
+        self.warnings_label = QLabel()
+        self.warnings_label.setProperty("role", "warning")
+        self.warnings_label.setWordWrap(True)
+        self.open_folder_button = QPushButton("Abrir pasta")
+        self.result_card.add(self.result_grid)
+        self.result_card.add(self.warnings_label)
+        self.result_card.add(self.open_folder_button)
+        self.result_card.setVisible(False)
+        return self.result_card
+
+    def _connect(self) -> None:
+        self.choose_button.clicked.connect(self._choose_video)
+        self.drop_area.file_dropped.connect(self.set_video)
+        self.change_dir_button.clicked.connect(self._choose_output_dir)
+        self.process_button.clicked.connect(self._process)
+        self.cancel_button.clicked.connect(self._cancel)
+        self.open_folder_button.clicked.connect(self._open_folder)
+        for check in (self.voice_check, self.background_check, self.subtitles_check):
+            check.toggled.connect(self._reset_progress)
+        self.precision.changed.connect(self.refresh)
+        self.device_group.buttonToggled.connect(self.refresh)
+        controller = self._controller
+        controller.hardware_ready.connect(self.refresh)
+        controller.media_ready.connect(self._on_media_ready)
+        controller.media_failed.connect(self._on_media_failed)
+        controller.job_started.connect(self._on_job_started)
+        controller.progressed.connect(self._on_progress)
+        controller.succeeded.connect(self._on_succeeded)
+        controller.failed.connect(self._on_failed)
+        controller.cancelled.connect(self._on_cancelled)
+        controller.busy_changed.connect(self._on_busy_changed)
+
+    # --- Estado da tela ----------------------------------------------------------------
+
+    def current_state(self) -> ScreenState:
+        precision = self.precision.value()
+        assert isinstance(precision, Precision)
+        return ScreenState(
+            video=self._video,
+            track=self.track_combo.currentData(),
+            language=self.language_combo.currentData(),
+            precision=precision,
+            max_chars=self.max_chars.value(),
+            max_lines=self.max_lines.value(),
+            voice=self.voice_check.isChecked(),
+            background=self.background_check.isChecked(),
+            subtitles=self.subtitles_check.isChecked(),
+            output_dir=self._output_dir,
+            device=self.selected_device(),
+        )
+
+    def selected_device(self) -> Device:
+        for device, button in self.device_buttons.items():
+            if button.isChecked():
+                return device
+        return Device.AUTO
+
+    def refresh(self) -> None:
+        """Atualiza o que depende das escolhas: botão, dica, etapas, pasta e dispositivo."""
+        state = self.current_state()
+        busy = self._controller.busy
+        problem = validation_problem(state)
+        loading = self._video is not None and self._media is None
+        self.process_button.setEnabled(not busy and problem is None and not loading)
+        self.process_button.setText("Processando…" if busy else "Processar")
+        hint = "Lendo o vídeo…" if loading and problem is None else problem or ""
+        self.validation_hint.setText("" if busy else hint)
+        self.validation_hint.setVisible(bool(self.validation_hint.text()))
+        self._refresh_output_dir()
+        self._refresh_device()
+
+    def _reset_progress(self) -> None:
+        """Volta o cartão de progresso ao início, com as etapas das saídas marcadas."""
+        self.step_list.reset(steps_to_run(self.current_state()))
+        self.progress_bar.setValue(0)
+        self.step_message.setText(
+            "Aguardando um vídeo." if self._video is None else "Pronto para processar."
+        )
+        self.refresh()
+
+    def _refresh_output_dir(self) -> None:
+        if self._output_dir is not None:
+            self.output_dir_label.setText(wrappable_path(self._output_dir))
+        elif self._video is not None:
+            self.output_dir_label.setText(f"{wrappable_path(self._video.parent)} (pasta do vídeo)")
+        else:
+            self.output_dir_label.setText("A pasta do vídeo")
+
+    def _refresh_device(self) -> None:
+        state = self.current_state()
+        decision = self._controller.device_decision(state.device, state.precision)
+        if decision is None:
+            self.device_reason.setText(CHECKING_GPU)
+        else:
+            self.device_reason.setText(f"{DEVICE_LABELS[decision.device]}: {decision.reason}")
+
+    def _set_inputs_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.drop_area, self.choose_button, self.track_combo, self.language_combo,
+            self.precision, self.max_chars, self.max_lines, self.voice_check,
+            self.background_check, self.subtitles_check, self.change_dir_button,
+            *self.device_buttons.values(),
+        ):  # fmt: skip
+            widget.setEnabled(enabled)
+        if enabled:
+            self._refresh_track_combo_enabled()
+
+    def _refresh_track_combo_enabled(self) -> None:
+        self.track_combo.setEnabled(self.track_combo.count() > 1)
+
+    # --- Vídeo e pasta -----------------------------------------------------------------
+
+    def _choose_video(self) -> None:
+        path = self._dialogs.choose_video(self)
+        if path is not None:
+            self.set_video(path)
+
+    def set_video(self, path: Path) -> None:
+        """Escolhe o vídeo e começa a ler as faixas em segundo plano."""
+        self._video = path
+        self._media = None
+        self._result = None
+        self.result_card.setVisible(False)
+        self.video_name.setText(path.name)
+        self.video_info.setText("Lendo o vídeo…")
+        self.track_combo.clear()
+        self.track_combo.setEnabled(False)
+        self.video_details.setVisible(True)
+        self._controller.load_video(path)
+        self._reset_progress()
+
+    def _on_media_ready(self, path: object, info: object) -> None:
+        assert isinstance(info, MediaInfo)
+        self._media = info
+        count = len(info.audio_tracks)
+        tracks = "1 faixa de áudio" if count == 1 else f"{count} faixas de áudio"
+        self.video_info.setText(f"Duração {format_clock(info.duration)} · {tracks}")
+        self.track_combo.clear()
+        options = track_options(info)
+        for label, value in options:
+            self.track_combo.addItem(label, value)
+        self.track_combo.setCurrentIndex(len(options) - 1)  # "Todas misturadas" (ou a única)
+        self._refresh_track_combo_enabled()
+        self.refresh()
+
+    def _on_media_failed(self, path: object, error: object) -> None:
+        assert isinstance(error, SeparadorError)
+        self._video = None
+        self._media = None
+        self.video_details.setVisible(False)
+        self._reset_progress()
+        self._dialogs.show_error(self, error, self._log_path)
+
+    def _choose_output_dir(self) -> None:
+        start = self._output_dir or (self._video.parent if self._video else None)
+        folder = self._dialogs.choose_folder(self, start)
+        if folder is not None:
+            self._output_dir = folder
+            self.refresh()
+
+    # --- Processamento -----------------------------------------------------------------
+
+    def _process(self) -> None:
+        try:
+            self._controller.start(self.current_state())
+        except SeparadorError as error:
+            self._dialogs.show_error(self, error, self._log_path)
+
+    def _cancel(self) -> None:
+        self.cancel_button.setEnabled(False)
+        self.step_message.setText("Cancelando… aguardando a limpeza dos arquivos temporários.")
+        self._controller.cancel()
+
+    def _on_job_started(self, steps: object) -> None:
+        assert isinstance(steps, tuple)
+        self.step_list.reset(steps)
+        self.progress_bar.setValue(0)
+        self.step_message.setText("Preparando…")
+        self.result_card.setVisible(False)
+        self._elapsed.start()
+        self._update_elapsed()
+        self._clock.start()
+
+    def _on_progress(self, event: object) -> None:
+        assert isinstance(event, ProgressEvent)
+        self.progress_bar.setValue(round(event.overall * PROGRESS_STEPS))
+        self.step_message.setText(event.message)
+        self.step_list.advance_to(event.step)
+
+    def _on_succeeded(self, result: object) -> None:
+        assert isinstance(result, JobResult)
+        self._result = result
+        self.step_list.finish()
+        self.progress_bar.setValue(PROGRESS_STEPS)
+        self.step_message.setText("Concluído.")
+        self._show_result(result)
+
+    def _on_failed(self, error: object) -> None:
+        assert isinstance(error, SeparadorError)
+        self.step_list.interrupt()
+        self.step_message.setText("O processamento falhou.")
+        self._dialogs.show_error(self, error, self._log_path)
+
+    def _on_cancelled(self) -> None:
+        self.step_list.interrupt()
+        self.step_message.setText("Cancelado.")
+
+    def _on_busy_changed(self, busy: bool) -> None:
+        self.cancel_button.setEnabled(busy)
+        self._set_inputs_enabled(not busy)
+        if not busy:
+            self._clock.stop()
+            self._update_elapsed()
+            if self._close_when_idle:
+                self.close()
+                return
+        self.refresh()
+
+    def _update_elapsed(self) -> None:
+        if self._elapsed.isValid():
+            self.elapsed_label.setText(format_clock(self._elapsed.elapsed() / 1000))
+
+    def _show_result(self, result: JobResult) -> None:
+        files = [result.voice_path, result.background_path, result.subtitle_path]
+        self.result_folder.setText(wrappable_path(result.output_folder))
+        self.result_files.setText(", ".join(path.name for path in files if path is not None))
+        self.result_language.setText(result.detected_language or "—")
+        self.result_device.setText(DEVICE_LABELS.get(result.device_used, str(result.device_used)))
+        self.result_time.setText(format_seconds(result.elapsed_seconds))
+        warnings = "\n".join(f"Aviso: {warning}" for warning in result.warnings)
+        self.warnings_label.setText(warnings)
+        self.warnings_label.setVisible(bool(warnings))
+        set_style_property(self.result_card, "role", "done")
+        self.result_card.setVisible(True)
+
+    def _open_folder(self) -> None:
+        if self._result is not None:
+            self._dialogs.open_folder(self._result.output_folder)
+
+    # --- Janela ------------------------------------------------------------------------
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - nome definido pelo Qt
+        """Em janela estreita, as colunas ficam uma sobre a outra."""
+        narrow = event.size().width() < STACK_BELOW_WIDTH
+        direction = QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
+        if self.columns.direction() != direction:
+            self.columns.setDirection(direction)
+        super().resizeEvent(event)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - nome definido pelo Qt
+        """Durante o processamento, confirma, cancela, espera a limpeza e só então fecha."""
+        if self._controller.busy:
+            event.ignore()
+            if not self._close_when_idle and self._dialogs.confirm_close(self):
+                self._close_when_idle = True
+                self._cancel()
+            return
+        self._controller.shutdown()
+        event.accept()

@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Protocol, TypeVar
+from typing import Annotated, TypeVar
 
 import typer
 from rich.console import Console
@@ -42,7 +42,6 @@ from separador.models import (
     MediaInfo,
     OutputSelection,
     Precision,
-    ProgressCallback,
     ProgressEvent,
     SubtitleRules,
 )
@@ -50,6 +49,7 @@ from separador.pipeline import (
     REPORTED_TO_CALLER,
     UNEXPECTED_ERROR_MESSAGE,
     Pipeline,
+    PipelineRunner,
     inspect_media,
 )
 
@@ -70,14 +70,6 @@ def use_utf8_output() -> None:
 
 
 use_utf8_output()
-
-
-class PipelineRunner(Protocol):
-    """O que a CLI usa do Pipeline (os testes injetam um falso)."""
-
-    def run(
-        self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken
-    ) -> JobResult: ...
 
 
 # Fábrica do pipeline; os testes trocam por uma que devolve um pipeline falso.

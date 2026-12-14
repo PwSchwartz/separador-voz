@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from separador import config, workspace
 from separador.cancellation import CancelToken
@@ -199,6 +199,14 @@ def _require(registry: EngineRegistry[T], name: str, kind: str) -> None:
 
 
 # --- Pipeline --------------------------------------------------------------------------
+
+
+class PipelineRunner(Protocol):
+    """O que as interfaces usam do Pipeline (os testes injetam versões falsas)."""
+
+    def run(
+        self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken
+    ) -> JobResult: ...
 
 
 class Pipeline:
