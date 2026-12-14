@@ -116,6 +116,9 @@ def has_orphan(lines: Lines) -> bool:
 
 def weak_endings(lines: Lines) -> int:
     """Quantas linhas (exceto a última) terminam em palavra fraca."""
-    return sum(
-        line.rsplit(" ", 1)[-1].lower() in config.SUBTITLE_WEAK_LINE_ENDINGS for line in lines[:-1]
-    )
+    return sum(is_weak_word(line.rsplit(" ", 1)[-1]) for line in lines[:-1])
+
+
+def is_weak_word(word: str) -> bool:
+    """Indica se a palavra fica mal no fim de uma linha ou bloco (artigo, preposição...)."""
+    return word.lower() in config.SUBTITLE_WEAK_LINE_ENDINGS

@@ -152,6 +152,33 @@ SUBTITLE_WRAP_BALANCE_TOLERANCE: Final[int] = 10
 SUBTITLE_SEGMENT_BREAK_MIN_FILL: Final[float] = 0.3
 # Depois de pontuação final, fecha o bloco se ele já ocupa esta fração da capacidade.
 SUBTITLE_SENTENCE_BREAK_MIN_FILL: Final[float] = 0.5
+# Pontuação de oração (vírgula etc.): ponto de quebra bom, mas pior que fim de frase.
+SUBTITLE_CLAUSE_PUNCTUATION: Final[tuple[str, ...]] = (",", ";", ":")
+
+# Escolha do ponto de quebra quando um bloco fecha por falta de espaço.
+# Cada candidato recebe uma nota (custo); vence o menor, e no empate o mais à frente.
+# Só são candidatos os pontos em que o bloco fica com pelo menos esta fração da
+# capacidade (max_lines × max_chars_per_line). O alvo é "metade", mas 0,45 dá folga para
+# a primeira oração de uma fala típica, como "Okay guys, welcome back to the channel,"
+# (39 de 84 caracteres = 46%), que com 0,5 nem seria considerada.
+SUBTITLE_CUT_MIN_FILL: Final[float] = 0.45
+# Bônus (subtrai do custo) para quebrar logo depois de pontuação final (. ? ! …).
+SUBTITLE_CUT_SENTENCE_BONUS: Final[float] = 3.0
+# Bônus para quebrar logo depois de pontuação de oração (, ; :).
+SUBTITLE_CUT_CLAUSE_BONUS: Final[float] = 2.0
+# Penalidade quando o bloco termina em palavra fraca (SUBTITLE_WEAK_LINE_ENDINGS).
+SUBTITLE_CUT_WEAK_PENALTY: Final[float] = 2.0
+# A sobra (palavras do ponto de quebra até o próximo fechamento natural: pausa, fim de
+# frase ou troca de segmento) é "curta" abaixo desta fração da capacidade...
+SUBTITLE_CUT_SHORT_TAIL_FRACTION: Final[float] = 0.3
+# ...e uma sobra curta, que ficaria isolada na tela, recebe esta penalidade.
+SUBTITLE_CUT_SHORT_TAIL_PENALTY: Final[float] = 3.0
+# Se a sobra cabe num bloco, custo por diferença de tamanho entre os dois blocos
+# (em frações da capacidade): equilibra bloco e sobra.
+SUBTITLE_CUT_BALANCE_WEIGHT: Final[float] = 2.0
+# Se a sobra não cabe num bloco, custo por espaço vazio no bloco (em frações da
+# capacidade): sem como equilibrar, prefere aproveitar o bloco.
+SUBTITLE_CUT_FILL_WEIGHT: Final[float] = 1.0
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
 

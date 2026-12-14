@@ -4,7 +4,13 @@ import pytest
 
 from separador import config
 from separador.models import Cue, Segment, SubtitleRules, Transcript, Word
-from separador.subtitles.builder import build_cues, extended_end
+from separador.subtitles.builder import (
+    TimedWord,
+    build_cues,
+    extended_end,
+    natural_end,
+    punctuation_bonus,
+)
 
 RULES = SubtitleRules()  # 42 caracteres, 2 linhas, 1 a 6 s, pausa 0,6 s, 17 cps, 0,08 s
 WordSpec = tuple[str, float, float]
@@ -219,3 +225,161 @@ def test_extended_end(
 def test_constants_used_by_builder_exist() -> None:
     assert "." in config.SUBTITLE_SENTENCE_END
     assert "the" in config.SUBTITLE_WEAK_LINE_ENDINGS
+
+
+# --- Melhor ponto de quebra quando o bloco enche (passo 1.5.1) -----------------------
+
+CAPACITY = RULES.max_lines * RULES.max_chars_per_line
+FAST = {"word_seconds": 0.2, "gap": 0.02}  # fala rápida: a duração máxima não interfere
+
+
+def test_dialogue_breaks_after_comma_and_keeps_sentence_together() -> None:
+    # Reprodução do diálogo do passo 1.5, que antes saía "…beat the" + "fire temple." (1 s).
+    first = spoken(
+        "Okay guys, welcome back to the channel, today we are finally going to beat the "
+        "fire temple.",
+        0.0,
+        word_seconds=0.27,
+    )
+    second = spoken(
+        "Wait, do you hear that? I think there is something behind the door.",
+        6.62,
+        word_seconds=0.27,
+    )
+    result = texts(build_cues(transcript(first, second), RULES))
+    assert result[0].endswith("channel,")
+    assert result[1] == "today we are finally going to beat the fire temple."
+    assert result[2] == "Wait, do you hear that? I think there is something behind the door."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Eu acho que a gente consegue passar por essa parte sem gastar nenhuma poção "
+            "se tomar cuidado com os inimigos",
+            [
+                "Eu acho que a gente consegue passar por essa parte sem",
+                "gastar nenhuma poção se tomar cuidado com os inimigos",
+            ],
+        ),
+        (
+            "I really think we can get through this part without using any potions "
+            "if we are careful with the enemies",
+            [
+                "I really think we can get through this part without",
+                "using any potions if we are careful with the enemies",
+            ],
+        ),
+    ],
+)
+def test_capacity_cut_balances_blocks_without_punctuation(text: str, expected: list[str]) -> None:
+    # Quebrar na última palavra que coube deixaria uma sobra curta e isolada.
+    result = texts(build_cues(transcript(spoken(text, 0.0, **FAST)), RULES))
+    assert result == expected
+    assert all(len(block) >= config.SUBTITLE_CUT_SHORT_TAIL_FRACTION * CAPACITY for block in result)
+
+
+@pytest.mark.parametrize(
+    ("text", "weak_end", "expected"),
+    [
+        (
+            "Precisamos voltar correndo até a velha entrada da caverna escura antes que "
+            "os monstros apareçam de novo",
+            "da",
+            [
+                "Precisamos voltar correndo até a velha entrada",
+                "da caverna escura antes que os monstros apareçam de novo",
+            ],
+        ),
+        (
+            "He hid the secret map inside the tallest tower of the city and nobody has "
+            "managed to find it yet",
+            "of",
+            [
+                "He hid the secret map inside the tallest tower",
+                "of the city and nobody has managed to find it yet",
+            ],
+        ),
+    ],
+)
+def test_capacity_cut_avoids_weak_word_at_block_end(
+    text: str, weak_end: str, expected: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seg = spoken(text, 0.0, **FAST)
+    assert texts(build_cues(transcript(seg), RULES)) == expected
+    # Sem a penalidade, o ponto mais equilibrado terminaria na palavra fraca.
+    monkeypatch.setattr(config, "SUBTITLE_CUT_WEAK_PENALTY", 0.0)
+    assert texts(build_cues(transcript(seg), RULES))[0].endswith(f" {weak_end}")
+
+
+def test_capacity_cut_prefers_sentence_end_over_comma() -> None:
+    text = (
+        "Pega a espada, o escudo e a poção azul. Depois a gente volta pela ponte e enfrenta "
+        "o dragão"
+    )
+    result = texts(build_cues(transcript(spoken(text, 0.0, **FAST)), RULES))
+    assert result[0] == "Pega a espada, o escudo e a poção azul."
+
+
+def test_short_block_points_are_not_cut_candidates() -> None:
+    # A vírgula logo no começo deixaria o bloco quase vazio: não é candidata.
+    text = (
+        "Olha, a gente precisa atravessar essa ponte velha bem devagar porque ela pode cair "
+        "a qualquer momento"
+    )
+    result = texts(build_cues(transcript(spoken(text, 0.0, **FAST)), RULES))
+    assert len(result[0]) >= config.SUBTITLE_CUT_MIN_FILL * CAPACITY
+
+
+def test_other_closings_are_unchanged() -> None:
+    # Pausa longa ainda fecha exatamente onde ocorre, mesmo com bloco curto.
+    seg = segment(("Cuidado", 0.0, 0.4), ("com", 0.45, 0.6), ("a", 0.65, 0.7), ("lava", 2.0, 2.4))
+    assert texts(build_cues(transcript(seg), RULES)) == ["Cuidado com a", "lava"]
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("templo.", config.SUBTITLE_CUT_SENTENCE_BONUS),
+        ("agora?", config.SUBTITLE_CUT_SENTENCE_BONUS),
+        ("channel,", config.SUBTITLE_CUT_CLAUSE_BONUS),
+        ("assim:", config.SUBTITLE_CUT_CLAUSE_BONUS),
+        ("castelo", 0.0),
+    ],
+)
+def test_punctuation_bonus(word: str, expected: float) -> None:
+    assert punctuation_bonus(word) == expected
+
+
+def test_cut_weights_rank_punctuation_and_penalties() -> None:
+    assert config.SUBTITLE_CUT_SENTENCE_BONUS > config.SUBTITLE_CUT_CLAUSE_BONUS > 0
+    assert 0 < config.SUBTITLE_CUT_SHORT_TAIL_FRACTION < config.SUBTITLE_CUT_MIN_FILL <= 0.5
+    assert config.SUBTITLE_CUT_WEAK_PENALTY > 0
+    assert config.SUBTITLE_CUT_SHORT_TAIL_PENALTY > 0
+
+
+def timed(*specs: tuple[str, float, float, int]) -> list[TimedWord]:
+    return [TimedWord(text, start, end, seg) for text, start, end, seg in specs]
+
+
+def test_natural_end_stops_at_sentence_end_pause_and_segment() -> None:
+    words = timed(
+        ("um", 0.0, 0.2, 0),
+        ("dois.", 0.25, 0.4, 0),
+        ("três", 0.45, 0.6, 0),
+        ("quatro", 2.0, 2.2, 0),  # pausa longa antes
+        ("cinco", 2.25, 2.4, 0),
+        ("seis", 2.45, 2.6, 1),  # outro segmento
+    )
+    assert natural_end(words, 0, RULES) == 2  # fim de frase depois de "dois."
+    assert natural_end(words, 2, RULES) == 3  # pausa antes de "quatro"
+    assert natural_end(words, 3, RULES) == 5  # troca de segmento antes de "seis"
+    assert natural_end(words, 5, RULES) == 6  # fim do texto
+
+
+def test_natural_end_stops_after_capacity() -> None:
+    words = timed(*[(f"palavra{i:02d}", i * 0.1, i * 0.1 + 0.05, 0) for i in range(30)])
+    end = natural_end(words, 0, RULES)
+    assert end < len(words)
+    assert len(" ".join(w.text for w in words[:end])) > CAPACITY

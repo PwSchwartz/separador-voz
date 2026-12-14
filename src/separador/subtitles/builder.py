@@ -7,11 +7,12 @@ respeitar a duração mínima e a velocidade de leitura, sem invadir o próximo.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from separador import config
 from separador.errors import SubtitleError
 from separador.models import Cue, SubtitleRules, Transcript
-from separador.subtitles.wrap import normalize_text, wrap_text
+from separador.subtitles.wrap import is_weak_word, normalize_text, wrap_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,33 +57,123 @@ def timed_words(transcript: Transcript) -> list[TimedWord]:
     return words
 
 
+class CloseReason(StrEnum):
+    """Motivo para fechar o bloco atual antes da próxima palavra."""
+
+    PAUSE = "pausa"
+    DURATION = "duração"
+    CAPACITY = "capacidade"
+    SEGMENT = "segmento"
+    SENTENCE = "fim de frase"
+
+
 def group_words(words: Sequence[TimedWord], rules: SubtitleRules) -> list[list[TimedWord]]:
-    """Agrupa as palavras em blocos, fechando o atual quando should_close indicar."""
+    """Agrupa as palavras em blocos, fechando o atual quando close_reason indicar.
+
+    No fechamento por capacidade, o bloco termina no melhor ponto de quebra (best_cut),
+    não necessariamente na última palavra que coube; o resto vai para o próximo bloco.
+    """
     groups: list[list[TimedWord]] = []
-    current = [words[0]]
-    for word in words[1:]:
-        if should_close(current, word, rules):
-            groups.append(current)
-            current = [word]
-        else:
-            current.append(word)
-    groups.append(current)
+    start = 0
+    index = 1
+    while index < len(words):
+        reason = close_reason(words[start:index], words[index], rules)
+        if reason is None:
+            index += 1
+            continue
+        cut = best_cut(words, start, index, rules) if reason is CloseReason.CAPACITY else index
+        groups.append(list(words[start:cut]))
+        start, index = cut, cut + 1
+    groups.append(list(words[start:]))
     return groups
 
 
-def should_close(current: Sequence[TimedWord], following: TimedWord, rules: SubtitleRules) -> bool:
-    """Indica se o bloco `current` deve terminar antes da palavra `following`."""
+def close_reason(
+    current: Sequence[TimedWord], following: TimedWord, rules: SubtitleRules
+) -> CloseReason | None:
+    """Motivo para o bloco `current` terminar antes de `following`, ou None se não deve."""
     last = current[-1]
     if following.start - last.end >= rules.pause_split:
-        return True
+        return CloseReason.PAUSE
     if following.end - current[0].start > rules.max_duration:
-        return True
+        return CloseReason.DURATION
     if not fits(text_of([*current, following]), rules):
-        return True
+        return CloseReason.CAPACITY
     fill = len(text_of(current)) / capacity(rules)
     if following.segment != last.segment and fill >= config.SUBTITLE_SEGMENT_BREAK_MIN_FILL:
-        return True
-    return ends_sentence(last.text) and fill >= config.SUBTITLE_SENTENCE_BREAK_MIN_FILL
+        return CloseReason.SEGMENT
+    if ends_sentence(last.text) and fill >= config.SUBTITLE_SENTENCE_BREAK_MIN_FILL:
+        return CloseReason.SENTENCE
+    return None
+
+
+def best_cut(words: Sequence[TimedWord], start: int, end: int, rules: SubtitleRules) -> int:
+    """Melhor ponto de quebra para o bloco words[start:end], que encheu.
+
+    Devolve o índice da primeira palavra do próximo bloco. Candidatos: os pontos em
+    que o bloco fica com pelo menos SUBTITLE_CUT_MIN_FILL da capacidade, mais o
+    próprio `end` (quebra na última palavra que coube). Vence o de menor cut_cost;
+    no empate, o mais à frente.
+    """
+    min_chars = config.SUBTITLE_CUT_MIN_FILL * capacity(rules)
+    candidates = [
+        cut
+        for cut in range(start + 1, end + 1)
+        if cut == end or len(text_of(words[start:cut])) >= min_chars
+    ]
+    return min(
+        candidates,
+        key=lambda cut: (
+            cut_cost(words[start:cut], words[cut : natural_end(words, cut, rules)], rules),
+            -cut,
+        ),
+    )
+
+
+def natural_end(words: Sequence[TimedWord], cut: int, rules: SubtitleRules) -> int:
+    """Índice onde a sobra que começa em `cut` terminaria de forma natural.
+
+    Fechamentos naturais: pausa longa, fim de frase, troca de segmento ou fim do texto.
+    A busca para assim que a sobra passa da capacidade, pois aí já não cabe num bloco.
+    """
+    limit = capacity(rules)
+    chars = len(words[cut].text)
+    index = cut + 1
+    while index < len(words) and chars <= limit:
+        previous, word = words[index - 1], words[index]
+        if ends_sentence(previous.text) or word.segment != previous.segment:
+            break
+        if word.start - previous.end >= rules.pause_split:
+            break
+        chars += 1 + len(word.text)
+        index += 1
+    return index
+
+
+def cut_cost(block: Sequence[TimedWord], tail: Sequence[TimedWord], rules: SubtitleRules) -> float:
+    """Nota de um ponto de quebra (menor é melhor), com os pesos de SUBTITLE_CUT_*."""
+    block_chars = len(text_of(block))
+    tail_text = text_of(tail)
+    total = capacity(rules)
+    cost = -punctuation_bonus(block[-1].text)
+    if is_weak_word(block[-1].text):
+        cost += config.SUBTITLE_CUT_WEAK_PENALTY
+    if len(tail_text) < config.SUBTITLE_CUT_SHORT_TAIL_FRACTION * total:
+        cost += config.SUBTITLE_CUT_SHORT_TAIL_PENALTY
+    if fits(tail_text, rules):
+        cost += config.SUBTITLE_CUT_BALANCE_WEIGHT * abs(block_chars - len(tail_text)) / total
+    else:
+        cost += config.SUBTITLE_CUT_FILL_WEIGHT * (total - block_chars) / total
+    return cost
+
+
+def punctuation_bonus(word: str) -> float:
+    """Bônus por quebrar logo depois desta palavra, conforme a pontuação no fim dela."""
+    if ends_sentence(word):
+        return config.SUBTITLE_CUT_SENTENCE_BONUS
+    if word.endswith(config.SUBTITLE_CLAUSE_PUNCTUATION):
+        return config.SUBTITLE_CUT_CLAUSE_BONUS
+    return 0.0
 
 
 def text_of(words: Sequence[TimedWord]) -> str:
