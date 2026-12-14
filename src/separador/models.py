@@ -200,6 +200,8 @@ class SubtitleRules:
     min_duration: float = 1.0
     max_duration: float = 6.0
     pause_split: float = 0.6
+    max_chars_per_second: float = 17.0  # velocidade máxima de leitura
+    min_gap: float = 0.08  # intervalo mínimo entre blocos, em segundos
 
     def __post_init__(self) -> None:
         values = {
@@ -208,6 +210,7 @@ class SubtitleRules:
             "duração mínima": self.min_duration,
             "duração máxima": self.max_duration,
             "pausa para quebra": self.pause_split,
+            "velocidade máxima de leitura": self.max_chars_per_second,
         }
         for name, value in values.items():
             if value <= 0:
@@ -216,6 +219,10 @@ class SubtitleRules:
             raise InvalidDataError(
                 "Regras de legenda: a duração mínima deve ser menor que a máxima "
                 f"({self.min_duration} >= {self.max_duration})."
+            )
+        if self.min_gap < 0:
+            raise InvalidDataError(
+                f"Regras de legenda: o intervalo mínimo não pode ser negativo ({self.min_gap})."
             )
 
 

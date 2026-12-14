@@ -23,6 +23,8 @@ class FakeSeparator:
     """Cria arquivos vazios de voz e fundo na pasta de saída."""
 
     name: str = "fake"
+    last_device: Device | None = None
+    last_fallback_reason: str | None = None
 
     def separate(
         self,
@@ -32,6 +34,7 @@ class FakeSeparator:
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> SeparationResult:
+        self.last_device = Device.CPU if device is Device.AUTO else device
         for fraction in PROGRESS_STEPS:
             cancel.raise_if_cancelled()
             on_progress(fraction)
@@ -46,6 +49,8 @@ class FakeTranscriber:
     """Devolve sempre a mesma transcrição curta."""
 
     name: str = "fake"
+    last_device: Device | None = None
+    last_fallback_reason: str | None = None
 
     def transcribe(
         self,
@@ -56,6 +61,7 @@ class FakeTranscriber:
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> Transcript:
+        self.last_device = Device.CPU if device is Device.AUTO else device
         for fraction in PROGRESS_STEPS:
             cancel.raise_if_cancelled()
             on_progress(fraction)

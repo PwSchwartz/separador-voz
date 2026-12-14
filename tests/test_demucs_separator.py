@@ -33,12 +33,14 @@ class FakeStemModel:
 
     def __init__(
         self,
-        oom_on: Sequence[str] = (),
+        failures: dict[str, Exception] | None = None,
         error: Exception | None = None,
         sources: Sequence[str] = SOURCES,
+        successes_before_failure: int = 0,
     ) -> None:
-        self.oom_on = tuple(oom_on)
+        self.failures = failures or {}
         self.error = error
+        self.successes_before_failure = successes_before_failure
         self._sources = tuple(sources)
         self.devices: list[str] = []
 
@@ -52,8 +54,9 @@ class FakeStemModel:
 
     def separate(self, audio: Audio, device: str) -> npt.NDArray[np.float32]:
         self.devices.append(device)
-        if device in self.oom_on:
-            raise torch.cuda.OutOfMemoryError("memória da GPU esgotada (simulado)")
+        calls_on_device = self.devices.count(device)
+        if device in self.failures and calls_on_device > self.successes_before_failure:
+            raise self.failures[device]
         if self.error is not None:
             raise self.error
         share = (audio / len(self._sources)).astype(np.float32)
@@ -255,34 +258,120 @@ def test_progress_goes_from_zero_to_one(tmp_path: Path) -> None:
     assert len(progress) == 1 + 4  # 10 s em trechos de 3 s com 0,5 s de sobreposição
 
 
-def test_cuda_out_of_memory_falls_back_to_cpu(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+GPU_FAILURES = [
+    pytest.param(torch.cuda.OutOfMemoryError("CUDA out of memory (simulado)"), id="oom"),
+    pytest.param(RuntimeError("CUDA error: no kernel image is available"), id="kernel"),
+    pytest.param(AssertionError("Torch not compiled with CUDA enabled"), id="sem-cuda"),
+]
+
+
+@pytest.mark.parametrize("failure", GPU_FAILURES)
+def test_any_gpu_failure_falls_back_to_cpu(
+    failure: Exception,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     emptied: list[bool] = []
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(True))
-    model = FakeStemModel(oom_on=("cuda",))
+    model = FakeStemModel(failures={"cuda": failure})
     audio_path = write_input(tmp_path / "audio.wav", sine(10.0, 48000))
+    engine = separator(Loader(model))
 
-    result = separator(Loader(model)).separate(
-        audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken()
-    )
+    result = engine.separate(audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken())
 
     assert result.voice_path.exists()
     # Tenta a GPU uma vez, refaz o mesmo trecho na CPU e segue na CPU até o fim.
     assert model.devices == ["cuda", "cpu", "cpu", "cpu", "cpu"]
     assert emptied == [True]
+    assert engine.last_device is Device.CPU
+    assert engine.last_fallback_reason is not None
+    assert "CPU" in engine.last_fallback_reason
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1
-    assert "CPU" in warnings[0].getMessage()
+    assert str(failure) in warnings[0].getMessage()
 
 
-def test_out_of_memory_on_cpu_becomes_separation_error(tmp_path: Path) -> None:
-    model = FakeStemModel(oom_on=("cpu",))
+def test_out_of_memory_reason_is_explicit(tmp_path: Path) -> None:
+    model = FakeStemModel(failures={"cuda": torch.cuda.OutOfMemoryError("CUDA out of memory")})
+    audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
+    engine = separator(Loader(model))
+    engine.separate(audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken())
+    assert engine.last_fallback_reason is not None
+    assert "faltou memória na GPU" in engine.last_fallback_reason
+
+
+def test_gpu_failure_in_a_later_chunk_continues_on_cpu(tmp_path: Path) -> None:
+    model = FakeStemModel(failures={"cuda": RuntimeError("CUDA error")}, successes_before_failure=1)
+    audio_path = write_input(tmp_path / "audio.wav", sine(10.0, 48000))
+    engine = separator(Loader(model))
+    engine.separate(audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken())
+    assert model.devices == ["cuda", "cuda", "cpu", "cpu", "cpu"]
+    assert engine.last_device is Device.CPU
+
+
+def test_fallback_survives_broken_empty_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> None:
+        raise RuntimeError("CUDA driver error")
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", broken)
+    model = FakeStemModel(failures={"cuda": RuntimeError("CUDA error")})
+    audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
+    result = separator(Loader(model)).separate(
+        audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken()
+    )
+    assert result.voice_path.exists()
+
+
+@pytest.mark.parametrize("device", [Device.CUDA, Device.CPU])
+def test_success_reports_device_without_fallback(device: Device, tmp_path: Path) -> None:
+    audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
+    engine = separator(Loader())
+    engine.separate(audio_path, tmp_path, device, ignore_progress, CancelToken())
+    assert engine.last_device is device
+    assert engine.last_fallback_reason is None
+
+
+def test_failure_on_cpu_becomes_separation_error(tmp_path: Path) -> None:
+    model = FakeStemModel(failures={"cpu": torch.cuda.OutOfMemoryError("sem memória")})
     audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
     with pytest.raises(SeparationError):
         separator(Loader(model)).separate(
             audio_path, tmp_path, Device.CPU, ignore_progress, CancelToken()
         )
+
+
+def test_gpu_and_cpu_failing_becomes_separation_error(tmp_path: Path) -> None:
+    model = FakeStemModel(
+        failures={"cuda": RuntimeError("CUDA error"), "cpu": RuntimeError("falha na CPU")}
+    )
+    audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
+    with pytest.raises(SeparationError) as info:
+        separator(Loader(model)).separate(
+            audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken()
+        )
+    assert info.value.detail == "RuntimeError: falha na CPU"
+    assert model.devices == ["cuda", "cpu"]
+    assert not (tmp_path / config.OUTPUT_VOICE).exists()
+
+
+def test_cancel_during_gpu_run_does_not_fall_back(tmp_path: Path) -> None:
+    model = FakeStemModel()
+    audio_path = write_input(tmp_path / "audio.wav", sine(10.0, 48000))
+    token = CancelToken()
+    engine = separator(Loader(model))
+
+    def cancel_after_first_chunk(fraction: float) -> None:
+        if fraction > 0:
+            token.cancel()
+
+    with pytest.raises(ProcessingCancelled):
+        engine.separate(audio_path, tmp_path, Device.CUDA, cancel_after_first_chunk, token)
+    assert model.devices == ["cuda"]
+    assert engine.last_device is Device.CUDA
+    assert engine.last_fallback_reason is None
 
 
 def test_cancel_between_chunks_removes_outputs(tmp_path: Path) -> None:

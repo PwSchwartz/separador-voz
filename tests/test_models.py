@@ -219,11 +219,20 @@ def test_subtitle_rules_defaults() -> None:
     assert rules.min_duration == 1.0
     assert rules.max_duration == 6.0
     assert rules.pause_split == 0.6
+    assert rules.max_chars_per_second == 17.0
+    assert rules.min_gap == 0.08
 
 
 @pytest.mark.parametrize(
     "field_name",
-    ["max_chars_per_line", "max_lines", "min_duration", "max_duration", "pause_split"],
+    [
+        "max_chars_per_line",
+        "max_lines",
+        "min_duration",
+        "max_duration",
+        "pause_split",
+        "max_chars_per_second",
+    ],
 )
 @pytest.mark.parametrize("value", [0, -1])
 def test_subtitle_rules_must_be_positive(field_name: str, value: int) -> None:
@@ -235,6 +244,15 @@ def test_subtitle_rules_must_be_positive(field_name: str, value: int) -> None:
 def test_subtitle_rules_min_below_max(min_d: float, max_d: float) -> None:
     with pytest.raises(InvalidDataError):
         SubtitleRules(min_duration=min_d, max_duration=max_d)
+
+
+def test_subtitle_rules_min_gap_cannot_be_negative() -> None:
+    with pytest.raises(InvalidDataError):
+        SubtitleRules(min_gap=-0.01)
+
+
+def test_subtitle_rules_min_gap_can_be_zero() -> None:
+    assert SubtitleRules(min_gap=0.0).min_gap == 0.0
 
 
 # --- OutputSelection -----------------------------------------------------------

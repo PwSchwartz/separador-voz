@@ -28,6 +28,7 @@ from julius.resample import resample_frac
 
 from separador import config
 from separador.cancellation import CancelToken
+from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
 from separador.engines.model_cache import use_models_dir
 from separador.errors import InvalidDataError, ProcessingCancelled, SeparationError
 from separador.models import Device, FractionCallback, SeparationResult
@@ -249,6 +250,8 @@ class DemucsSeparator:
         self._model: StemModel | None = None
         self._chunk_seconds = chunk_seconds
         self._overlap_seconds = overlap_seconds
+        self.last_device: Device | None = None
+        self.last_fallback_reason: str | None = None
 
     def separate(
         self,
@@ -258,14 +261,19 @@ class DemucsSeparator:
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> SeparationResult:
-        """Grava voz e fundo (WAV PCM 16 bits, estéreo, 48 kHz) em `output_dir`."""
+        """Grava voz e fundo (WAV PCM 16 bits, estéreo, 48 kHz) em `output_dir`.
+
+        Se a GPU falhar em algum trecho, ele é refeito na CPU, que segue até o fim.
+        """
         cancel.raise_if_cancelled()
+        self.last_device = _resolve_device(device)
+        self.last_fallback_reason = None
         result = SeparationResult(
             voice_path=output_dir / config.OUTPUT_VOICE,
             background_path=output_dir / config.OUTPUT_BACKGROUND,
         )
         try:
-            self._separate_to(audio_path, result, _torch_device(device), on_progress, cancel)
+            self._separate_to(audio_path, result, on_progress, cancel)
         except (ProcessingCancelled, SeparationError):
             _remove_outputs(result)
             raise
@@ -294,7 +302,6 @@ class DemucsSeparator:
         self,
         audio_path: Path,
         result: SeparationResult,
-        device: str,
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> None:
@@ -317,7 +324,7 @@ class DemucsSeparator:
                 "Separando %s em %d trecho(s) no dispositivo %s",
                 audio_path.name,
                 len(spans),
-                device,
+                self.last_device,
             )
 
             def write(block: Audio) -> None:
@@ -331,40 +338,48 @@ class DemucsSeparator:
                 audio = to_stereo(
                     source.read(span.end - span.start, dtype="float32", always_2d=True)
                 )
-                block, device = self._process_chunk(model, audio, input_rate, span, device)
+                block = self._process_chunk(model, audio, input_rate, span)
                 before, after = _overlaps(spans, index, input_rate)
                 writer.add(block, before, after)
                 on_progress(span.end / spans[-1].end)
 
     def _process_chunk(
-        self, model: StemModel, audio: Audio, input_rate: int, span: ChunkSpan, device: str
-    ) -> tuple[Audio, str]:
-        """Separa um trecho; devolve (voz e fundo lado a lado, 4 canais) e o device usado."""
+        self, model: StemModel, audio: Audio, input_rate: int, span: ChunkSpan
+    ) -> Audio:
+        """Separa um trecho; devolve voz e fundo lado a lado (4 canais) a 48 kHz."""
         model_length = round(len(audio) * model.samplerate / input_rate)
         model_input = resample(audio, input_rate, model.samplerate, model_length)
-        stems, device = _run_with_cpu_fallback(model, model_input.T, device)
+        stems = self._run_model(model, model_input.T)
         voice, background = split_stems(stems, model.sources)
         block = np.concatenate([voice.T, background.T], axis=1).astype(np.float32, copy=False)
         output_length = to_output_frame(span.end, input_rate) - to_output_frame(
             span.start, input_rate
         )
-        return resample(block, model.samplerate, config.SAMPLE_RATE, output_length), device
+        return resample(block, model.samplerate, config.SAMPLE_RATE, output_length)
 
+    def _run_model(self, model: StemModel, audio: Audio) -> npt.NDArray[np.float32]:
+        """Roda o modelo; qualquer falha na GPU refaz o trecho na CPU, que segue até o fim."""
+        if self.last_device is Device.CUDA:
+            try:
+                return model.separate(audio, "cuda")
+            except ProcessingCancelled:
+                raise
+            except Exception as exc:
+                reason = gpu_fallback_reason(exc)
+                detail = describe_exception(exc)
+            # Fora do except: o traceback já foi liberado e a memória da GPU pode voltar.
+            self._fall_back_to_cpu(reason, detail)
+        return model.separate(audio, "cpu")
 
-def _run_with_cpu_fallback(
-    model: StemModel, audio: Audio, device: str
-) -> tuple[npt.NDArray[np.float32], str]:
-    """Roda o modelo; se faltar memória na GPU, refaz na CPU e segue nela até o fim."""
-    try:
-        return model.separate(audio, device), device
-    except torch.cuda.OutOfMemoryError:
-        if device == "cpu":
-            raise
-    # Fora do except: o traceback já foi liberado, então a memória da GPU pode ser devolvida.
-    gc.collect()
-    torch.cuda.empty_cache()
-    logger.warning("Faltou memória na GPU; a separação continua na CPU (mais lenta).")
-    return model.separate(audio, "cpu"), "cpu"
+    def _fall_back_to_cpu(self, reason: str, detail: str) -> None:
+        gc.collect()
+        try:
+            torch.cuda.empty_cache()
+        except Exception as exc:  # com o CUDA quebrado, até liberar a memória pode falhar
+            logger.debug("torch.cuda.empty_cache falhou: %s", exc)
+        logger.warning("Separação: %s Detalhe: %s", reason, detail)
+        self.last_device = Device.CPU
+        self.last_fallback_reason = reason
 
 
 def _overlaps(spans: Sequence[ChunkSpan], index: int, input_rate: int) -> tuple[int, int]:
@@ -381,12 +396,11 @@ def _overlaps(spans: Sequence[ChunkSpan], index: int, input_rate: int) -> tuple[
     return before, after
 
 
-def _torch_device(device: Device) -> str:
-    if device is Device.CUDA:
-        return "cuda"
-    if device is Device.CPU:
-        return "cpu"
-    return "cuda" if torch.cuda.is_available() else "cpu"
+def _resolve_device(device: Device) -> Device:
+    """AUTO vira CUDA se o PyTorch enxergar uma GPU, senão CPU."""
+    if device is Device.AUTO:
+        return Device.CUDA if torch.cuda.is_available() else Device.CPU
+    return device
 
 
 @contextmanager

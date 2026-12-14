@@ -2,8 +2,8 @@
 
 O modelo é escolhido pela precisão (WHISPER_MODELS) e baixado para MODELS_DIR
 na primeira vez. Na GPU, as DLLs do CUDA 12 que o CTranslate2 exige são
-carregadas por cuda_libs. Se faltar memória na GPU, a transcrição inteira é
-refeita na CPU (int8).
+carregadas por cuda_libs. Qualquer falha da GPU (ao carregar ou ao rodar) faz a
+transcrição inteira ser refeita na CPU (int8).
 
 O faster_whisper só é importado ao carregar o modelo (lazy), para não atrasar a
 abertura da CLI. Os testes injetam um modelo falso por `model_factory`.
@@ -19,6 +19,7 @@ from typing import Any, Protocol
 from separador import config
 from separador.cancellation import CancelToken
 from separador.cuda_libs import preload_cuda12_libraries
+from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
 from separador.engines.model_cache import use_models_dir
 from separador.errors import ProcessingCancelled, TranscriptionError
 from separador.models import Device, FractionCallback, Precision, Segment, Transcript, Word
@@ -108,13 +109,6 @@ def progress_fraction(segment_end: float, duration: float) -> float:
     if duration <= 0:
         return 0.0
     return min(max(segment_end / duration, 0.0), 1.0)
-
-
-def is_cuda_out_of_memory(exc: BaseException) -> bool:
-    """Indica se o erro do CTranslate2/CUDA é falta de memória na GPU."""
-    message = str(exc).lower()
-    markers = ("out of memory", "cublas_status_alloc_failed", "cudaerrormemoryallocation")
-    return isinstance(exc, (RuntimeError, MemoryError)) and any(m in message for m in markers)
 
 
 def _normalized(text: str) -> str:
@@ -221,6 +215,8 @@ class FasterWhisperTranscriber:
     def __init__(self, model_factory: ModelFactory = load_whisper_model) -> None:
         self._model_factory = model_factory
         self._models: dict[tuple[str, Device], WhisperModelLike] = {}
+        self.last_device: Device | None = None
+        self.last_fallback_reason: str | None = None
 
     def transcribe(
         self,
@@ -234,9 +230,11 @@ class FasterWhisperTranscriber:
         """Transcreve `audio_path`; language None detecta o idioma automaticamente."""
         cancel.raise_if_cancelled()
         model_name = config.WHISPER_MODELS[precision]
+        self.last_device = _resolve_device(device)
+        self.last_fallback_reason = None
         try:
             return self._transcribe_with_fallback(
-                model_name, _resolve_device(device), audio_path, language, on_progress, cancel
+                model_name, audio_path, language, on_progress, cancel
             )
         except (ProcessingCancelled, TranscriptionError):
             raise
@@ -248,23 +246,27 @@ class FasterWhisperTranscriber:
     def _transcribe_with_fallback(
         self,
         model_name: str,
-        device: Device,
         audio_path: Path,
         language: str | None,
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> Transcript:
-        """Transcreve; se faltar memória na GPU, libera o modelo e refaz tudo na CPU."""
-        try:
-            return self._transcribe_on(
-                model_name, device, audio_path, language, on_progress, cancel
-            )
-        except Exception as exc:
-            if device is not Device.CUDA or not is_cuda_out_of_memory(exc):
+        """Tenta a GPU; qualquer falha dela descarta o modelo e refaz tudo na CPU."""
+        if self.last_device is Device.CUDA:
+            try:
+                return self._transcribe_on(
+                    model_name, Device.CUDA, audio_path, language, on_progress, cancel
+                )
+            except ProcessingCancelled:
                 raise
-        # Fora do except: sem o traceback, a memória da GPU pode ser devolvida.
-        self._release(model_name, Device.CUDA)
-        logger.warning("Faltou memória na GPU; a transcrição será refeita na CPU (mais lenta).")
+            except Exception as exc:
+                reason = gpu_fallback_reason(exc)
+                detail = describe_exception(exc)
+            # Fora do except: sem o traceback, a memória da GPU pode ser devolvida.
+            self._release(model_name, Device.CUDA)
+            logger.warning("Transcrição: %s Detalhe: %s", reason, detail)
+            self.last_device = Device.CPU
+            self.last_fallback_reason = reason
         return self._transcribe_on(
             model_name, Device.CPU, audio_path, language, on_progress, cancel
         )

@@ -135,6 +135,26 @@ HALLUCINATION_AVG_LOGPROB: Final[float] = -1.0
 # Texto repetitivo demais (comprime muito, como "obrigado obrigado obrigado...").
 HALLUCINATION_COMPRESSION_RATIO: Final[float] = 2.4
 
+# Legendas
+# Pontuação depois da qual uma quebra de linha fica natural.
+SUBTITLE_BREAK_PUNCTUATION: Final[tuple[str, ...]] = (".", ",", ";", ":", "?", "!", "…")
+# Pontuação que encerra uma frase (candidata a fechar o bloco).
+SUBTITLE_SENTENCE_END: Final[tuple[str, ...]] = (".", "?", "!", "…")
+# Palavras curtas que ficam mal no fim de uma linha (artigos, preposições, conjunções).
+SUBTITLE_WEAK_LINE_ENDINGS: Final[frozenset[str]] = frozenset(
+    {"a", "o", "as", "os", "e", "de", "da", "do", "em", "um", "uma", "que"}
+    | {"the", "an", "of", "to", "and", "in", "on", "at"}
+)
+# Quebras até este número de caracteres menos equilibradas que a melhor ainda contam
+# como "equilibradas"; entre elas, decidem pontuação, palavra órfã e palavra fraca.
+SUBTITLE_WRAP_BALANCE_TOLERANCE: Final[int] = 10
+# Ao mudar de segmento do Whisper, fecha o bloco se ele já ocupa esta fração da capacidade.
+SUBTITLE_SEGMENT_BREAK_MIN_FILL: Final[float] = 0.3
+# Depois de pontuação final, fecha o bloco se ele já ocupa esta fração da capacidade.
+SUBTITLE_SENTENCE_BREAK_MIN_FILL: Final[float] = 0.5
+# Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
+SUBTITLE_TIME_EPSILON: Final[float] = 0.001
+
 # Bibliotecas CUDA 12 do CTranslate2 no Windows (wheel nvidia-cublas-cu12), na ordem
 # de carregamento: cublasLt antes do cublas, que depende dele.
 CUBLAS12_PACKAGE: Final[str] = "nvidia.cublas"

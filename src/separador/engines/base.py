@@ -6,7 +6,12 @@ Regras comuns a todos os motores:
   usuário possa interromper o processamento; nesse caso ProcessingCancelled
   é propagado sem ser convertido em outro erro;
 - falhas do motor são lançadas como a subclasse de SeparadorError indicada em
-  cada método, com mensagem em português e detalhe técnico em `detail`.
+  cada método, com mensagem em português e detalhe técnico em `detail`;
+- motores que usam GPU voltam para a CPU diante de qualquer falha da GPU (com
+  aviso no log) e só lançam erro se a CPU também falhar; o cancelamento nunca
+  dispara essa volta. Depois de cada chamada, `last_device` diz o dispositivo
+  efetivamente usado (CPU ou CUDA) e `last_fallback_reason` explica, em
+  português, por que a GPU foi abandonada (None se não foi).
 """
 
 from collections.abc import Sequence
@@ -21,6 +26,8 @@ class Separator(Protocol):
     """Separa a voz do restante do áudio (música, efeitos, ambiente)."""
 
     name: str
+    last_device: Device | None
+    last_fallback_reason: str | None
 
     def separate(
         self,
@@ -46,6 +53,8 @@ class Transcriber(Protocol):
     """Transcreve a fala de um áudio, com tempos por palavra."""
 
     name: str
+    last_device: Device | None
+    last_fallback_reason: str | None
 
     def transcribe(
         self,

@@ -16,7 +16,7 @@ from separador.engines.transcribers.faster_whisper import (
     WhisperModelLike,
     WhisperSegmentLike,
 )
-from separador.errors import ProcessingCancelled, TranscriptionError
+from separador.errors import HardwareError, ProcessingCancelled, TranscriptionError
 from separador.models import Device, Precision
 
 AUDIO = Path("voz.wav")
@@ -72,16 +72,28 @@ class FakeModel:
 class FakeFactory:
     """Fábrica de modelos falsos por dispositivo, que registra as chamadas."""
 
-    def __init__(self, models: dict[Device, FakeModel], error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        models: dict[Device, FakeModel],
+        error: Exception | None = None,
+        errors: dict[Device, Exception] | None = None,
+    ) -> None:
         self.models = models
-        self.error = error
+        self.errors = errors or {}
+        if error is not None:
+            self.errors = {Device.CPU: error, Device.CUDA: error}
         self.calls: list[tuple[str, Device, str]] = []
 
     def __call__(self, model_name: str, device: Device, compute_type: str) -> WhisperModelLike:
         self.calls.append((model_name, device, compute_type))
-        if self.error is not None:
-            raise self.error
+        if device in self.errors:
+            raise self.errors[device]
         return self.models[device]
+
+
+def used_device(engine: FasterWhisperTranscriber) -> Device | None:
+    """Lê last_device sem o estreitamento de tipo de asserts anteriores."""
+    return engine.last_device
 
 
 def ignore_progress(fraction: float) -> None:
@@ -312,24 +324,20 @@ def test_transcript_applies_filter() -> None:
     assert [s.text for s in transcript.segments] == ["Hello world.", "Second line"]
 
 
-# --- Falta de memória na GPU e falhas --------------------------------------------------
+# --- Falhas da GPU, volta para a CPU e erros ---------------------------------------------
+
+GPU_RUN_FAILURES = [
+    pytest.param(RuntimeError("CUDA failed with error out of memory"), id="oom"),
+    pytest.param(RuntimeError("Library cublas64_12.dll is not found"), id="dll"),
+    pytest.param(RuntimeError("CUDA failed with error initialization error"), id="init"),
+]
 
 
-@pytest.mark.parametrize(
-    ("error", "expected"),
-    [
-        (RuntimeError("CUDA failed with error out of memory"), True),
-        (RuntimeError("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED"), True),
-        (RuntimeError("Library cublas64_12.dll is not found"), False),
-        (ValueError("out of memory"), False),
-    ],
-)
-def test_is_cuda_out_of_memory(error: Exception, expected: bool) -> None:
-    assert fw.is_cuda_out_of_memory(error) is expected
-
-
-def test_cuda_out_of_memory_redoes_everything_on_cpu(caplog: pytest.LogCaptureFixture) -> None:
-    gpu_model = FakeModel([], error=RuntimeError("CUDA failed with error out of memory"))
+@pytest.mark.parametrize("failure", GPU_RUN_FAILURES)
+def test_gpu_failure_while_running_redoes_everything_on_cpu(
+    failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    gpu_model = FakeModel([], error=failure)
     cpu_model = FakeModel(sample_segments())
     factory = FakeFactory({Device.CUDA: gpu_model, Device.CPU: cpu_model})
     engine = FasterWhisperTranscriber(model_factory=factory)
@@ -339,27 +347,82 @@ def test_cuda_out_of_memory_redoes_everything_on_cpu(caplog: pytest.LogCaptureFi
     assert [s.text for s in transcript.segments] == ["Hello world.", "Second line"]
     assert factory.calls == [("small", Device.CUDA, "float16"), ("small", Device.CPU, "int8")]
     assert len(cpu_model.calls) == 1
-    assert any(r.levelname == "WARNING" and "CPU" in r.getMessage() for r in caplog.records)
+    assert engine.last_device is Device.CPU
+    assert engine.last_fallback_reason is not None
+    assert "CPU" in engine.last_fallback_reason
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert str(failure) in warnings[0]
     # O modelo da GPU foi descartado: uma nova transcrição em CUDA o recarrega.
     gpu_model.error = None
     run(engine, device=Device.CUDA)
     assert factory.calls[-1] == ("small", Device.CUDA, "float16")
+    assert used_device(engine) is Device.CUDA
+    assert engine.last_fallback_reason is None
 
 
-def test_other_cuda_errors_do_not_fall_back() -> None:
-    gpu_model = FakeModel([], error=RuntimeError("Library cublas64_12.dll is not found"))
-    factory = FakeFactory({Device.CUDA: gpu_model, Device.CPU: FakeModel(sample_segments())})
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (RuntimeError("CUDA driver version is insufficient"), "a GPU apresentou um erro"),
+        (HardwareError("Bibliotecas ausentes.", "cublas64_12.dll"), "faltam bibliotecas de GPU"),
+        (RuntimeError("CUDA failed with error out of memory"), "faltou memória na GPU"),
+    ],
+    ids=["driver", "dll-ausente", "oom-ao-carregar"],
+)
+def test_gpu_failure_while_loading_falls_back_to_cpu(failure: Exception, expected: str) -> None:
+    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())}, errors={Device.CUDA: failure})
+    engine = FasterWhisperTranscriber(model_factory=factory)
+    transcript = run(engine, device=Device.CUDA)
+    assert transcript.segments
+    assert [call[1] for call in factory.calls] == [Device.CUDA, Device.CPU]
+    assert engine.last_device is Device.CPU
+    assert engine.last_fallback_reason is not None
+    assert expected in engine.last_fallback_reason
+
+
+def test_cancel_during_gpu_run_does_not_fall_back() -> None:
+    token = CancelToken()
+
+    def cancel_after_first_segment(fraction: float) -> None:
+        if fraction > 0:
+            token.cancel()
+
+    factory = FakeFactory(
+        {Device.CUDA: FakeModel(sample_segments()), Device.CPU: FakeModel(sample_segments())}
+    )
+    engine = FasterWhisperTranscriber(model_factory=factory)
+    with pytest.raises(ProcessingCancelled):
+        engine.transcribe(
+            AUDIO, None, Precision.FAST, Device.CUDA, cancel_after_first_segment, token
+        )
+    assert [call[1] for call in factory.calls] == [Device.CUDA]
+    assert engine.last_fallback_reason is None
+
+
+def test_success_on_gpu_reports_cuda() -> None:
+    engine = transcriber_with(FakeModel(sample_segments()), device=Device.CUDA)
+    run(engine, device=Device.CUDA)
+    assert engine.last_device is Device.CUDA
+    assert engine.last_fallback_reason is None
+
+
+def test_failure_on_cpu_is_an_error() -> None:
+    model = FakeModel([], error=RuntimeError("out of memory"))
+    engine = transcriber_with(model)
+    with pytest.raises(TranscriptionError):
+        run(engine)
+    assert engine.last_device is Device.CPU
+
+
+def test_gpu_and_cpu_failing_is_an_error() -> None:
+    factory = FakeFactory(
+        {Device.CPU: FakeModel([], error=ValueError("arquivo inválido"))},
+        errors={Device.CUDA: RuntimeError("CUDA error")},
+    )
     with pytest.raises(TranscriptionError) as info:
         run(FasterWhisperTranscriber(model_factory=factory), device=Device.CUDA)
-    assert info.value.detail is not None
-    assert "cublas64_12" in info.value.detail
-    assert [call[1] for call in factory.calls] == [Device.CUDA]
-
-
-def test_out_of_memory_on_cpu_is_an_error() -> None:
-    model = FakeModel([], error=RuntimeError("out of memory"))
-    with pytest.raises(TranscriptionError):
-        run(transcriber_with(model))
+    assert info.value.detail == "ValueError: arquivo inválido"
 
 
 def test_model_failure_becomes_transcription_error() -> None:
