@@ -13,6 +13,14 @@ APP_VERSION: Final[str] = __version__
 
 # Áudio
 SAMPLE_RATE: Final[int] = 48000  # padrão do Vegas
+AUDIO_CHANNELS: Final[int] = 2
+AUDIO_CODEC: Final[str] = "pcm_s16le"  # WAV PCM 16 bits
+EXTRACTED_AUDIO_FILENAME: Final[str] = "audio.wav"
+
+# FFmpeg
+FFMPEG_DIR_ENV_VAR: Final[str] = "SEPARADOR_FFMPEG_DIR"
+FFMPEG_BUNDLED_DIRNAME: Final[str] = "ffmpeg"  # pasta ao lado do .exe (v2)
+FFMPEG_STDERR_TAIL_LINES: Final[int] = 20
 
 # Modelos de IA
 DEMUCS_MODEL: Final[str] = "htdemucs"

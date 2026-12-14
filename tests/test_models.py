@@ -12,6 +12,7 @@ from separador.models import (
     Device,
     JobConfig,
     JobResult,
+    MediaInfo,
     OutputSelection,
     Precision,
     ProgressEvent,
@@ -31,9 +32,9 @@ def make_word(text: str = "olá", start: float = 0.0, end: float = 0.5) -> Word:
 
 
 def test_enums_are_strings() -> None:
-    assert Device.CUDA == "cuda"
-    assert Precision.BALANCED == "balanced"
-    assert StepName.BUILD_SUBTITLES == "build_subtitles"
+    assert str(Device.CUDA) == "cuda"
+    assert str(Precision.BALANCED) == "balanced"
+    assert str(StepName.BUILD_SUBTITLES) == "build_subtitles"
     assert list(StepName)[0] is StepName.EXTRACT_AUDIO
 
 
@@ -49,6 +50,20 @@ def test_models_are_frozen() -> None:
     track = AudioTrack(index=1, codec="aac", channels=2, sample_rate=48000, title="Jogo")
     with pytest.raises(dataclasses.FrozenInstanceError):
         track.index = 2  # type: ignore[misc]
+
+
+# --- MediaInfo -----------------------------------------------------------------
+
+
+def test_media_info_valid() -> None:
+    track = AudioTrack(index=0, codec="aac", channels=2, sample_rate=48000, title=None)
+    info = MediaInfo(duration=3.0, audio_tracks=(track,))
+    assert info.audio_tracks == (track,)
+
+
+def test_media_info_negative_duration() -> None:
+    with pytest.raises(InvalidDataError):
+        MediaInfo(duration=-1.0, audio_tracks=())
 
 
 # --- Word ----------------------------------------------------------------------
@@ -159,7 +174,7 @@ def test_subtitle_rules_defaults() -> None:
 @pytest.mark.parametrize("value", [0, -1])
 def test_subtitle_rules_must_be_positive(field_name: str, value: int) -> None:
     with pytest.raises(InvalidDataError):
-        SubtitleRules(**{field_name: value})  # type: ignore[arg-type]
+        SubtitleRules(**{field_name: value})
 
 
 @pytest.mark.parametrize(("min_d", "max_d"), [(3.0, 3.0), (4.0, 3.0)])

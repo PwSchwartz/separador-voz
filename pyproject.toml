@@ -41,3 +41,6 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "ffmpeg: testes de integração que precisam do FFmpeg instalado (pulados se ausente)",
+]

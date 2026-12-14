@@ -59,6 +59,18 @@ class AudioTrack:
 
 
 @dataclass(frozen=True, slots=True)
+class MediaInfo:
+    """Informações de um arquivo de mídia lidas pelo ffprobe."""
+
+    duration: float
+    audio_tracks: tuple[AudioTrack, ...]
+
+    def __post_init__(self) -> None:
+        if self.duration < 0:
+            raise InvalidDataError(f"Mídia: a duração não pode ser negativa ({self.duration}).")
+
+
+@dataclass(frozen=True, slots=True)
 class Word:
     """Palavra transcrita, com tempos e confiança."""
 

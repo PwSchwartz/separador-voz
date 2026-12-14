@@ -22,7 +22,7 @@
 - Cobertura: uv run pytest --cov=separador
 - Lint: uv run ruff check .  |  Formatação: uv run ruff format .
 - Verificar formatação (sem alterar): uv run ruff format --check .
-- Tipos: uv run mypy src
+- Tipos: uv run mypy src tests
 - Adicionar dependência: uv add <pacote>  |  De desenvolvimento: uv add --dev <pacote>
 
 ## Fluxo de trabalho
