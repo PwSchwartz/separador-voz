@@ -1,1 +1,412 @@
-"""Orquestra as etapas: vídeo → separação de voz/fundo → transcrição → legenda."""
+"""Orquestra as etapas: vídeo → separação de voz/fundo → transcrição → legenda.
+
+Fluxo de um trabalho (Pipeline.run):
+1. validação, antes de qualquer trabalho pesado;
+2. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
+3. escolha do dispositivo (uma vez), que é o primeiro evento de progresso;
+4. extrair → separar → (se a legenda foi marcada) transcrever → montar → exportar;
+5. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
+"""
+
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypeVar
+
+from separador import config, workspace
+from separador.cancellation import CancelToken
+from separador.engines.base import Separator, Transcriber
+from separador.engines.defaults import register_default_engines
+from separador.engines.registry import EngineRegistry, separators, transcribers, translators
+from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.hardware import choose_device, detect_hardware
+from separador.models import (
+    Cue,
+    Device,
+    DeviceDecision,
+    ExportedFiles,
+    FractionCallback,
+    JobConfig,
+    JobResult,
+    OutputSelection,
+    Precision,
+    ProgressCallback,
+    ProgressEvent,
+    SeparationResult,
+    StepName,
+    SubtitleRules,
+    Transcript,
+)
+from separador.steps.build_subtitles import run_build_subtitles
+from separador.steps.export import run_export
+from separador.steps.extract_audio import run_extract_audio, validate_input
+from separador.steps.separate import run_separation
+from separador.steps.transcribe import run_transcription
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+STEP_MESSAGES: dict[StepName, str] = {
+    StepName.EXTRACT_AUDIO: "Extraindo o áudio…",
+    StepName.SEPARATE: "Separando a voz…",
+    StepName.TRANSCRIBE: "Transcrevendo…",
+    StepName.BUILD_SUBTITLES: "Montando as legendas…",
+    StepName.EXPORT: "Gravando os arquivos…",
+}
+STEP_LABELS: dict[StepName, str] = {
+    StepName.SEPARATE: "Separação da voz",
+    StepName.TRANSCRIBE: "Transcrição",
+}
+RETRY_ON_CPU_MESSAGE = "Refazendo na CPU…"
+DONE_MESSAGE = "Concluído."
+UNEXPECTED_ERROR_MESSAGE = "Ocorreu um erro inesperado. Veja o arquivo de log."
+TRANSLATION_UNAVAILABLE_MESSAGE = "A tradução ainda não está disponível nesta versão."
+TRANSLATION_PENDING_WARNING = (
+    "A tradução ainda não está disponível nesta versão; a legenda foi gerada só no idioma original."
+)
+
+# --- Funções de etapa (injetáveis nos testes) ------------------------------------------
+
+DeviceChooser = Callable[[Device, Precision], DeviceDecision]
+ExtractStep = Callable[[Path, Path, int | None, FractionCallback, CancelToken], Path]
+SeparateStep = Callable[
+    [Separator, Path, Path, Device, FractionCallback, CancelToken], SeparationResult
+]
+TranscribeStep = Callable[
+    [Transcriber, Path, str | None, Precision, Device, FractionCallback, CancelToken],
+    Transcript,
+]
+BuildStep = Callable[[Transcript, SubtitleRules], list[Cue]]
+ExportStep = Callable[
+    [SeparationResult, Sequence[Cue] | None, Path, OutputSelection], ExportedFiles
+]
+
+
+def detect_and_choose_device(requested: Device, precision: Precision) -> DeviceDecision:
+    """Detecta o hardware (com cache) e escolhe o dispositivo."""
+    return choose_device(requested, precision, detect_hardware())
+
+
+@dataclass(frozen=True, slots=True)
+class StepFunctions:
+    """Funções que executam cada etapa; os testes trocam por versões falsas."""
+
+    choose_device: DeviceChooser = detect_and_choose_device
+    extract_audio: ExtractStep = run_extract_audio
+    separate: SeparateStep = run_separation
+    transcribe: TranscribeStep = run_transcription
+    build_subtitles: BuildStep = run_build_subtitles
+    export: ExportStep = run_export
+
+
+# --- Progresso -------------------------------------------------------------------------
+
+
+def planned_steps(outputs: OutputSelection) -> tuple[StepName, ...]:
+    """Etapas que vão rodar. A separação roda sempre: a transcrição usa a voz isolada."""
+    steps = [StepName.EXTRACT_AUDIO, StepName.SEPARATE]
+    if outputs.subtitles:
+        steps += [StepName.TRANSCRIBE, StepName.BUILD_SUBTITLES]
+    return (*steps, StepName.EXPORT)
+
+
+def step_weights(steps: Sequence[StepName]) -> dict[StepName, float]:
+    """Pesos de STEP_WEIGHTS normalizados para somar 1 entre as etapas que vão rodar."""
+    total = sum(config.STEP_WEIGHTS[step] for step in steps)
+    return {step: config.STEP_WEIGHTS[step] / total for step in steps}
+
+
+class ProgressTracker:
+    """Converte o progresso de cada etapa no progresso geral, que nunca diminui."""
+
+    def __init__(self, steps: Sequence[StepName], on_progress: ProgressCallback) -> None:
+        self._weights = step_weights(steps)
+        self._offsets: dict[StepName, float] = {}
+        offset = 0.0
+        for step in steps:
+            self._offsets[step] = offset
+            offset += self._weights[step]
+        self._on_progress = on_progress
+        self._overall = 0.0
+
+    def report(self, step: StepName, fraction: float, message: str) -> None:
+        """Emite um evento; `fraction` fora de 0 a 1 é ajustado."""
+        fraction = min(max(fraction, 0.0), 1.0)
+        overall = min(self._offsets[step] + self._weights[step] * fraction, 1.0)
+        # Na volta para a CPU a etapa recomeça do zero; o geral fica parado até passar dali.
+        self._overall = max(self._overall, overall)
+        self._on_progress(ProgressEvent(step, fraction, self._overall, message))
+
+    def finish(self, step: StepName, message: str) -> None:
+        """Último evento do trabalho, com o progresso geral em exatamente 1."""
+        self._overall = 1.0
+        self._on_progress(ProgressEvent(step, 1.0, 1.0, message))
+
+    def callback(
+        self, step: StepName, fell_back: Callable[[], bool] | None = None
+    ) -> FractionCallback:
+        """Callback de fração para a etapa; avisa "Refazendo na CPU…" após um fallback."""
+        message = STEP_MESSAGES[step]
+
+        def on_fraction(fraction: float) -> None:
+            retrying = fell_back is not None and fell_back()
+            self.report(
+                step, fraction, f"{message} {RETRY_ON_CPU_MESSAGE}" if retrying else message
+            )
+
+        return on_fraction
+
+
+# --- Motores ---------------------------------------------------------------------------
+
+
+class _Engines:
+    """Cria cada motor só quando ele é usado e mantém a instância entre trabalhos."""
+
+    def __init__(self, separator_name: str, transcriber_name: str) -> None:
+        _require(separators, separator_name, "separação")
+        _require(transcribers, transcriber_name, "transcrição")
+        self._separator_name = separator_name
+        self._transcriber_name = transcriber_name
+        self._separator: Separator | None = None
+        self._transcriber: Transcriber | None = None
+
+    def separator(self) -> Separator:
+        if self._separator is None:
+            self._separator = separators.create(self._separator_name)
+        return self._separator
+
+    def transcriber(self) -> Transcriber:
+        if self._transcriber is None:
+            self._transcriber = transcribers.create(self._transcriber_name)
+        return self._transcriber
+
+
+def _require(registry: EngineRegistry[T], name: str, kind: str) -> None:
+    if name not in registry.names():
+        available = ", ".join(registry.names()) or "nenhum"
+        raise SeparadorError(f"Motor de {kind} '{name}' não encontrado. Disponíveis: {available}.")
+
+
+# --- Pipeline --------------------------------------------------------------------------
+
+
+class Pipeline:
+    """Executa trabalhos completos; pode processar vários vídeos seguidos.
+
+    Os motores são escolhidos pelo nome no registro e criados no primeiro uso; as
+    instâncias ficam guardadas entre trabalhos. Com RELEASE_MODELS_BETWEEN_STEPS,
+    cada modelo é liberado da memória ao fim da sua etapa.
+    """
+
+    def __init__(
+        self,
+        separator: str = config.DEFAULT_SEPARATOR,
+        transcriber: str = config.DEFAULT_TRANSCRIBER,
+        steps: StepFunctions | None = None,
+    ) -> None:
+        register_default_engines()
+        self._engines = _Engines(separator, transcriber)
+        self._steps = steps or StepFunctions()
+
+    def run(self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken) -> JobResult:
+        """Executa o trabalho e devolve os arquivos gerados.
+
+        Erros do projeto passam adiante (ProcessingCancelled inclusive, depois da
+        limpeza); qualquer outra exceção vira um SeparadorError genérico, com o
+        traceback no log.
+        """
+        started = time.perf_counter()
+        try:
+            return self._run(job, on_progress, cancel, started)
+        except ProcessingCancelled:
+            logger.info("Processamento de %s cancelado.", job.input_path.name)
+            raise
+        except SeparadorError as error:
+            logger.error("Processamento de %s falhou: %s", job.input_path.name, error)
+            raise
+        except Exception as exc:
+            logger.exception("Erro inesperado no processamento de %s.", job.input_path.name)
+            raise SeparadorError(UNEXPECTED_ERROR_MESSAGE, f"{type(exc).__name__}: {exc}") from exc
+
+    def _run(
+        self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken, started: float
+    ) -> JobResult:
+        validate_job(job)
+        output_folder = workspace.output_folder_for(job.output_dir, job.input_path)
+        created = workspace.prepare_output_folder(output_folder)
+        work_dir = workspace.create_work_dir(output_folder)
+        succeeded = False
+        try:
+            run = _JobRun(self._steps, self._engines, job, on_progress, cancel)
+            result = run.execute(output_folder, work_dir, started)
+            succeeded = True
+            return result
+        finally:
+            workspace.cleanup_work_dir(work_dir)
+            if created and not succeeded:
+                workspace.remove_if_empty(output_folder)
+
+
+def validate_job(job: JobConfig) -> None:
+    """Validações rápidas, antes de qualquer trabalho pesado."""
+    validate_input(job.input_path)
+    if job.target_language is not None and not translators.names():
+        raise InvalidInputError(TRANSLATION_UNAVAILABLE_MESSAGE)
+
+
+class _JobRun:
+    """Estado de um único trabalho: progresso, tempos, avisos e dispositivos usados."""
+
+    def __init__(
+        self,
+        steps: StepFunctions,
+        engines: _Engines,
+        job: JobConfig,
+        on_progress: ProgressCallback,
+        cancel: CancelToken,
+    ) -> None:
+        self._steps = steps
+        self._engines = engines
+        self._job = job
+        self._cancel = cancel
+        self._tracker = ProgressTracker(planned_steps(job.outputs), on_progress)
+        self._seconds: dict[StepName, float] = {}
+        self._warnings: list[str] = []
+        self._devices: list[Device] = []
+
+    def execute(self, output_folder: Path, work_dir: Path, started: float) -> JobResult:
+        job, cancel = self._job, self._cancel
+        device = self._choose_device()
+        audio = self._timed(
+            StepName.EXTRACT_AUDIO,
+            lambda progress: self._steps.extract_audio(
+                job.input_path, work_dir, job.audio_track, progress, cancel
+            ),
+        )
+        separation = self._separate(audio, work_dir, device)
+        transcript: Transcript | None = None
+        cues: list[Cue] | None = None
+        if job.outputs.subtitles:
+            transcript = spoken = self._transcribe(separation.voice_path, device)
+            cues = self._timed(
+                StepName.BUILD_SUBTITLES,
+                lambda _: self._steps.build_subtitles(spoken, job.subtitle_rules),
+            )
+            if job.target_language is not None:
+                self._warnings.append(TRANSLATION_PENDING_WARNING)
+        files = self._timed(
+            StepName.EXPORT,
+            lambda _: self._steps.export(separation, cues, output_folder, job.outputs),
+        )
+        self._tracker.finish(StepName.EXPORT, DONE_MESSAGE)
+        result = JobResult(
+            voice_path=files.voice_path,
+            background_path=files.background_path,
+            subtitle_path=files.subtitle_path,
+            translated_subtitle_path=None,
+            detected_language=transcript.language if transcript is not None else None,
+            elapsed_seconds=time.perf_counter() - started,
+            output_folder=output_folder,
+            device_used=self._device_used(device),
+            warnings=tuple(self._warnings),
+            step_seconds=dict(self._seconds),
+        )
+        log_summary(result)
+        return result
+
+    def _choose_device(self) -> Device:
+        decision = self._steps.choose_device(self._job.device, self._job.precision)
+        logger.info("Dispositivo escolhido: %s. %s", decision.device, decision.reason)
+        self._tracker.report(StepName.EXTRACT_AUDIO, 0.0, decision.reason)
+        return decision.device
+
+    def _separate(self, audio: Path, work_dir: Path, device: Device) -> SeparationResult:
+        engine = self._engines.separator()
+        try:
+            result = self._timed(
+                StepName.SEPARATE,
+                lambda progress: self._steps.separate(
+                    engine, audio, work_dir, device, progress, self._cancel
+                ),
+                fell_back=lambda: engine.last_fallback_reason is not None,
+            )
+        finally:
+            _release_if_configured(engine)
+        self._collect(StepName.SEPARATE, engine, device)
+        return result
+
+    def _transcribe(self, voice: Path, device: Device) -> Transcript:
+        engine = self._engines.transcriber()
+        job = self._job
+        try:
+            transcript = self._timed(
+                StepName.TRANSCRIBE,
+                lambda progress: self._steps.transcribe(
+                    engine,
+                    voice,
+                    job.source_language,
+                    job.precision,
+                    device,
+                    progress,
+                    self._cancel,
+                ),
+                fell_back=lambda: engine.last_fallback_reason is not None,
+            )
+        finally:
+            _release_if_configured(engine)
+        self._collect(StepName.TRANSCRIBE, engine, device)
+        return transcript
+
+    def _timed(
+        self,
+        step: StepName,
+        action: Callable[[FractionCallback], T],
+        fell_back: Callable[[], bool] | None = None,
+    ) -> T:
+        """Executa a etapa com eventos de início e fim e mede o tempo dela."""
+        self._cancel.raise_if_cancelled()
+        self._tracker.report(step, 0.0, STEP_MESSAGES[step])
+        began = time.perf_counter()
+        value = action(self._tracker.callback(step, fell_back))
+        self._seconds[step] = time.perf_counter() - began
+        self._tracker.report(step, 1.0, STEP_MESSAGES[step])
+        return value
+
+    def _collect(self, step: StepName, engine: Separator | Transcriber, device: Device) -> None:
+        """Guarda o dispositivo efetivamente usado e o aviso de fallback do motor."""
+        self._devices.append(engine.last_device or device)
+        if engine.last_fallback_reason:
+            self._warnings.append(f"{STEP_LABELS[step]}: {engine.last_fallback_reason}")
+
+    def _device_used(self, chosen: Device) -> Device:
+        """CUDA só se a escolha foi a GPU e nenhum motor terminou na CPU."""
+        if chosen is Device.CPU or Device.CPU in self._devices:
+            return Device.CPU
+        return Device.CUDA
+
+
+def _release_if_configured(engine: Separator | Transcriber) -> None:
+    if config.RELEASE_MODELS_BETWEEN_STEPS:
+        engine.release()
+
+
+def log_summary(result: JobResult) -> None:
+    """Resumo final do trabalho no log."""
+    files = [result.voice_path, result.background_path, result.subtitle_path]
+    names = ", ".join(path.name for path in files if path is not None)
+    timings = "; ".join(f"{step}: {seconds:.1f} s" for step, seconds in result.step_seconds.items())
+    logger.info(
+        "Trabalho concluído em %.1f s. Pasta: %s. Arquivos: %s. Dispositivo: %s. "
+        "Tempo por etapa: %s.",
+        result.elapsed_seconds,
+        result.output_folder,
+        names,
+        result.device_used,
+        timings,
+    )
+    for warning in result.warnings:
+        logger.warning("Aviso do trabalho: %s", warning)

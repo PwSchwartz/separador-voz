@@ -460,3 +460,26 @@ def test_auto_device_follows_torch(
         audio_path, tmp_path, Device.AUTO, ignore_progress, CancelToken()
     )
     assert model.devices == [expected]
+
+
+# --- release ---------------------------------------------------------------------------
+
+
+def test_release_discards_model_and_next_call_reloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emptied: list[bool] = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(True))
+    loader = Loader()
+    engine = separator(loader)
+    audio = write_input(tmp_path / "a.wav", sine(1.0, 48000))
+    engine.release()  # antes de qualquer uso: nada a fazer
+    assert emptied == []
+    engine.separate(audio, tmp_path, Device.CPU, ignore_progress, CancelToken())
+    engine.separate(audio, tmp_path, Device.CPU, ignore_progress, CancelToken())
+    assert loader.calls == 1  # modelo reaproveitado entre chamadas
+    engine.release()
+    engine.release()  # chamar de novo não dá erro
+    assert emptied == [True]
+    engine.separate(audio, tmp_path, Device.CPU, ignore_progress, CancelToken())
+    assert loader.calls == 2

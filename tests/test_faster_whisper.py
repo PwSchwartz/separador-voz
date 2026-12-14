@@ -469,3 +469,19 @@ def test_auto_device_uses_ctranslate2_cuda_count(
     factory = FakeFactory({expected: FakeModel(sample_segments())})
     run(FasterWhisperTranscriber(model_factory=factory), device=Device.AUTO)
     assert factory.calls[0][1] is expected
+
+
+# --- release ---------------------------------------------------------------------------
+
+
+def test_release_discards_models_and_next_call_reloads() -> None:
+    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())})
+    engine = FasterWhisperTranscriber(model_factory=factory)
+    engine.release()  # antes de qualquer uso: nada a fazer
+    run(engine)
+    run(engine)
+    assert len(factory.calls) == 1  # modelo reaproveitado entre chamadas
+    engine.release()
+    engine.release()  # chamar de novo não dá erro
+    run(engine)
+    assert len(factory.calls) == 2

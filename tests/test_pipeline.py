@@ -1,0 +1,564 @@
+"""Testes do pipeline com motores falsos e etapas injetadas (sem FFmpeg nem IA).
+
+A extração e a escolha do dispositivo são falsas; separação, transcrição, montagem
+e exportação usam as funções reais de steps/ com os motores falsos de tests/fakes.py.
+"""
+
+import dataclasses
+import itertools
+import logging
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from separador import config, pipeline
+from separador.cancellation import CancelToken
+from separador.engines.base import Separator, Transcriber, Translator
+from separador.engines.registry import EngineRegistry, separators, transcribers
+from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.models import (
+    Cue,
+    Device,
+    DeviceDecision,
+    ExportedFiles,
+    FractionCallback,
+    GpuInfo,
+    JobConfig,
+    JobResult,
+    OutputSelection,
+    Precision,
+    ProgressEvent,
+    SeparationResult,
+    StepName,
+    SubtitleRules,
+    Transcript,
+)
+from separador.pipeline import Pipeline, ProgressTracker, StepFunctions, step_weights
+from separador.steps.build_subtitles import run_build_subtitles
+from separador.steps.export import run_export
+from separador.steps.separate import run_separation
+from separador.steps.transcribe import run_transcription
+from tests.fakes import FALLBACK_REASON, FakeSeparator, FakeTranscriber, FakeTranslator
+
+GPU = GpuInfo(0, "GPU de teste", 8.0, 7.0, "999.0")
+GPU_REASON = "Usando a GPU de teste."
+ALL_STEPS = [
+    StepName.EXTRACT_AUDIO,
+    StepName.SEPARATE,
+    StepName.TRANSCRIBE,
+    StepName.BUILD_SUBTITLES,
+    StepName.EXPORT,
+]
+_names = itertools.count()
+
+
+class Steps:
+    """Etapas injetadas: registram a ordem e podem falhar ou cancelar numa etapa."""
+
+    def __init__(self, device: Device = Device.CUDA) -> None:
+        self.device = device
+        self.calls: list[StepName] = []
+        self.failures: dict[StepName, BaseException] = {}
+        self.device_choices = 0
+        self.work_dir_contents: list[str] = []
+
+    def functions(self) -> StepFunctions:
+        return StepFunctions(
+            choose_device=self.choose_device,
+            extract_audio=self.extract_audio,
+            separate=self.separate,
+            transcribe=self.transcribe,
+            build_subtitles=self.build_subtitles,
+            export=self.export,
+        )
+
+    def _enter(self, step: StepName) -> None:
+        self.calls.append(step)
+        if step in self.failures:
+            raise self.failures[step]
+
+    def choose_device(self, requested: Device, precision: Precision) -> DeviceDecision:
+        self.device_choices += 1
+        if self.device is Device.CUDA:
+            return DeviceDecision(Device.CUDA, GPU, GPU_REASON)
+        return DeviceDecision(Device.CPU, None, "Nenhuma GPU NVIDIA foi encontrada. Usando a CPU.")
+
+    def extract_audio(
+        self,
+        input_path: Path,
+        work_dir: Path,
+        track: int | None,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> Path:
+        self.work_dir_contents = sorted(p.name for p in work_dir.iterdir())
+        self._enter(StepName.EXTRACT_AUDIO)
+        on_progress(0.5)
+        cancel.raise_if_cancelled()
+        audio = work_dir / config.EXTRACTED_AUDIO_FILENAME
+        audio.write_bytes(b"audio")
+        return audio
+
+    def separate(
+        self,
+        engine: Separator,
+        audio: Path,
+        work_dir: Path,
+        device: Device,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> SeparationResult:
+        self._enter(StepName.SEPARATE)
+        return run_separation(engine, audio, work_dir, device, on_progress, cancel)
+
+    def transcribe(
+        self,
+        engine: Transcriber,
+        voice: Path,
+        language: str | None,
+        precision: Precision,
+        device: Device,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> Transcript:
+        self._enter(StepName.TRANSCRIBE)
+        return run_transcription(engine, voice, language, precision, device, on_progress, cancel)
+
+    def build_subtitles(self, transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
+        self._enter(StepName.BUILD_SUBTITLES)
+        return run_build_subtitles(transcript, rules)
+
+    def export(
+        self,
+        separation: SeparationResult,
+        cues: Sequence[Cue] | None,
+        folder: Path,
+        outputs: OutputSelection,
+    ) -> ExportedFiles:
+        self._enter(StepName.EXPORT)
+        return run_export(separation, cues, folder, outputs)
+
+
+class Harness:
+    """Pipeline com motores falsos registrados com nomes únicos."""
+
+    def __init__(
+        self,
+        steps: Steps | None = None,
+        separator: FakeSeparator | None = None,
+        transcriber: FakeTranscriber | None = None,
+    ) -> None:
+        self.steps = steps or Steps()
+        self.separator = separator or FakeSeparator()
+        self.transcriber = transcriber or FakeTranscriber()
+        self.created = {"separator": 0, "transcriber": 0}
+        number = next(_names)
+        separators.register(f"fake-sep-{number}", self._make_separator)
+        transcribers.register(f"fake-tr-{number}", self._make_transcriber)
+        self.pipeline = Pipeline(
+            f"fake-sep-{number}", f"fake-tr-{number}", steps=self.steps.functions()
+        )
+        self.events: list[ProgressEvent] = []
+        self.cancel = CancelToken()
+
+    def _make_separator(self) -> Separator:
+        self.created["separator"] += 1
+        return self.separator
+
+    def _make_transcriber(self) -> Transcriber:
+        self.created["transcriber"] += 1
+        return self.transcriber
+
+    def run(self, job: JobConfig) -> JobResult:
+        return self.pipeline.run(job, self.events.append, self.cancel)
+
+
+@pytest.fixture
+def video(tmp_path: Path) -> Path:
+    path = tmp_path / "entrada" / "Partida 01.mkv"
+    path.parent.mkdir()
+    path.write_bytes(b"video")
+    return path
+
+
+def make_job(video: Path, **changes: Any) -> JobConfig:
+    job = JobConfig(input_path=video, output_dir=video.parent.parent / "saida")
+    return dataclasses.replace(job, **changes)
+
+
+def folder_of(video: Path) -> Path:
+    return video.parent.parent / "saida" / video.stem
+
+
+def names_in(folder: Path) -> set[str]:
+    return {path.name for path in folder.iterdir()}
+
+
+# --- Caminho feliz ---------------------------------------------------------------------
+
+
+def test_steps_run_in_order_and_files_land_in_video_folder(video: Path) -> None:
+    harness = Harness()
+    result = harness.run(make_job(video))
+    folder = folder_of(video)
+    assert harness.steps.calls == ALL_STEPS
+    assert result.output_folder == folder
+    assert result.voice_path == folder / config.OUTPUT_VOICE
+    assert result.background_path == folder / config.OUTPUT_BACKGROUND
+    assert result.subtitle_path == folder / config.OUTPUT_SUBTITLES
+    assert result.translated_subtitle_path is None
+    assert names_in(folder) == {"voz.wav", "fundo.wav", "legenda.srt"}  # sem pasta de trabalho
+    assert result.voice_path.read_bytes() == b"voz"
+    assert "olá mundo" in result.subtitle_path.read_text(encoding="utf-8-sig")
+    assert result.detected_language == "pt"
+    assert result.device_used is Device.CUDA
+    assert result.warnings == ()
+    assert list(result.step_seconds) == ALL_STEPS
+    assert all(seconds >= 0 for seconds in result.step_seconds.values())
+    assert result.elapsed_seconds >= sum(result.step_seconds.values())
+    assert harness.steps.device_choices == 1
+
+
+SELECTIONS = [
+    OutputSelection(voice=v, background=b, subtitles=s)
+    for v, b, s in itertools.product([True, False], repeat=3)
+    if v or b or s
+]
+
+
+@pytest.mark.parametrize("outputs", SELECTIONS, ids=str)
+def test_each_output_selection(video: Path, outputs: OutputSelection) -> None:
+    harness = Harness()
+    result = harness.run(make_job(video, outputs=outputs))
+    expected = {
+        name
+        for name, wanted in [
+            ("voz.wav", outputs.voice),
+            ("fundo.wav", outputs.background),
+            ("legenda.srt", outputs.subtitles),
+        ]
+        if wanted
+    }
+    assert names_in(folder_of(video)) == expected
+    assert (result.voice_path is not None) == outputs.voice
+    assert (result.background_path is not None) == outputs.background
+    assert (result.subtitle_path is not None) == outputs.subtitles
+    # A separação roda sempre (a transcrição usa a voz isolada); transcrever só com legenda.
+    assert StepName.SEPARATE in harness.steps.calls
+    assert (StepName.TRANSCRIBE in harness.steps.calls) == outputs.subtitles
+    assert (result.detected_language is not None) == outputs.subtitles
+    assert list(result.step_seconds) == harness.steps.calls
+
+
+def test_running_again_replaces_files(video: Path) -> None:
+    folder = folder_of(video)
+    folder.mkdir(parents=True)
+    for name in ("voz.wav", "fundo.wav", "legenda.srt"):
+        (folder / name).write_bytes(b"antigo")
+    Harness().run(make_job(video))
+    assert (folder / "voz.wav").read_bytes() == b"voz"
+    assert (folder / "fundo.wav").read_bytes() == b"fundo"
+    assert b"antigo" not in (folder / "legenda.srt").read_bytes()
+
+
+def test_leftover_work_dir_is_discarded_before_starting(video: Path) -> None:
+    work_dir = folder_of(video) / config.WORK_DIRNAME
+    work_dir.mkdir(parents=True)
+    (work_dir / "resto.wav").write_bytes(b"x")
+    harness = Harness()
+    harness.run(make_job(video))
+    assert harness.steps.work_dir_contents == []
+    assert not work_dir.exists()
+
+
+def test_keep_work_files(video: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "KEEP_WORK_FILES", True)
+    Harness().run(make_job(video))
+    work_dir = folder_of(video) / config.WORK_DIRNAME
+    assert names_in(work_dir) == {config.EXTRACTED_AUDIO_FILENAME}  # voz e fundo foram movidos
+
+
+def test_only_subtitles_keeps_wavs_out_of_output(
+    video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "KEEP_WORK_FILES", True)
+    Harness().run(make_job(video, outputs=OutputSelection(False, False, True)))
+    folder = folder_of(video)
+    assert names_in(folder) == {"legenda.srt", config.WORK_DIRNAME}
+    assert {"voz.wav", "fundo.wav"} <= names_in(folder / config.WORK_DIRNAME)
+
+
+# --- Limpeza em erro e cancelamento ----------------------------------------------------
+
+ERROR = SeparadorError("Falha de teste.")
+
+
+@pytest.mark.parametrize("step", ALL_STEPS)
+@pytest.mark.parametrize(
+    "failure", [ERROR, ProcessingCancelled("Cancelado.")], ids=["erro", "cancelamento"]
+)
+def test_failure_in_each_step_cleans_up(
+    video: Path, step: StepName, failure: SeparadorError
+) -> None:
+    harness = Harness()
+    harness.steps.failures[step] = failure
+    with pytest.raises(type(failure)) as caught:
+        harness.run(make_job(video))
+    assert caught.value is failure
+    assert harness.steps.calls[-1] is step
+    # A pasta do vídeo foi criada por este trabalho e ficou vazia: é removida.
+    assert not folder_of(video).exists()
+    assert (video.parent.parent / "saida").exists()
+
+
+@pytest.mark.parametrize("step", ALL_STEPS)
+def test_failure_keeps_existing_folder_and_old_files(video: Path, step: StepName) -> None:
+    folder = folder_of(video)
+    folder.mkdir(parents=True)
+    (folder / "anotacoes.txt").write_text("meu arquivo", encoding="utf-8")
+    harness = Harness()
+    harness.steps.failures[step] = ERROR
+    with pytest.raises(SeparadorError):
+        harness.run(make_job(video))
+    assert names_in(folder) == {"anotacoes.txt"}
+
+
+# Na exportação não há o que interromper: os arquivos já estão sendo gravados e o
+# trabalho termina normalmente (o cancelamento nela é coberto pelo teste acima).
+@pytest.mark.parametrize("step", ALL_STEPS[:-1])
+def test_cancel_token_stops_before_or_during_each_step(video: Path, step: StepName) -> None:
+    harness = Harness()
+
+    def cancel_when_step_starts(event: ProgressEvent) -> None:
+        harness.events.append(event)
+        if event.step is step and event.message != GPU_REASON:
+            harness.cancel.cancel()
+
+    with pytest.raises(ProcessingCancelled):
+        harness.pipeline.run(make_job(video), cancel_when_step_starts, harness.cancel)
+    assert StepName.EXPORT not in harness.steps.calls
+    assert not folder_of(video).exists()
+
+
+# --- Validação inicial -----------------------------------------------------------------
+
+
+def assert_nothing_ran(harness: Harness) -> None:
+    assert harness.steps.calls == []
+    assert harness.steps.device_choices == 0
+    assert harness.events == []
+
+
+def test_missing_input_file(tmp_path: Path) -> None:
+    harness = Harness()
+    with pytest.raises(InvalidInputError, match="não encontrado"):
+        harness.run(make_job(tmp_path / "sumiu.mkv"))
+    assert_nothing_ran(harness)
+    assert not (tmp_path / "saida").exists()
+
+
+def test_unsupported_extension(tmp_path: Path) -> None:
+    path = tmp_path / "notas.txt"
+    path.write_text("x", encoding="utf-8")
+    harness = Harness()
+    with pytest.raises(InvalidInputError, match="não suportado"):
+        harness.run(make_job(path))
+    assert_nothing_ran(harness)
+
+
+def test_output_dir_that_is_a_file(video: Path) -> None:
+    (video.parent.parent / "saida").write_text("não sou pasta", encoding="utf-8")
+    harness = Harness()
+    with pytest.raises(InvalidInputError, match="pasta de saída"):
+        harness.run(make_job(video))
+    assert_nothing_ran(harness)
+
+
+def test_output_folder_not_writable(video: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def denied(**kwargs: object) -> None:
+        raise PermissionError("acesso negado")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", denied)
+    harness = Harness()
+    with pytest.raises(InvalidInputError, match="pasta de saída"):
+        harness.run(make_job(video))
+    assert_nothing_ran(harness)
+
+
+def test_translation_without_translator_is_refused(video: Path) -> None:
+    harness = Harness()
+    with pytest.raises(InvalidInputError) as caught:
+        harness.run(make_job(video, target_language="en"))
+    assert caught.value.user_message == "A tradução ainda não está disponível nesta versão."
+    assert_nothing_ran(harness)
+    assert not (video.parent.parent / "saida").exists()
+
+
+def test_translation_with_translator_registered_warns_until_step_3_1(
+    video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry: EngineRegistry[Translator] = EngineRegistry("tradução")
+    registry.register("fake", FakeTranslator)
+    monkeypatch.setattr(pipeline, "translators", registry)
+    result = Harness().run(make_job(video, target_language="en"))
+    assert result.warnings == (pipeline.TRANSLATION_PENDING_WARNING,)
+
+
+def test_unknown_engine_name() -> None:
+    with pytest.raises(SeparadorError, match="não encontrado"):
+        Pipeline("nao-existe", "faster-whisper")
+
+
+def test_default_engines_are_registered_without_loading_them() -> None:
+    Pipeline()
+    assert "demucs" in separators.names()
+    assert "faster-whisper" in transcribers.names()
+
+
+# --- Progresso -------------------------------------------------------------------------
+
+
+def assert_overall_monotonic(events: list[ProgressEvent]) -> None:
+    overall = [event.overall for event in events]
+    assert overall == sorted(overall)
+    assert overall[0] == 0.0
+    assert overall[-1] == 1.0
+    assert all(0 <= event.fraction <= 1 for event in events)
+
+
+def test_progress_first_event_is_device_and_overall_goes_from_0_to_1(video: Path) -> None:
+    harness = Harness()
+    harness.run(make_job(video))
+    events = harness.events
+    assert events[0].message == GPU_REASON
+    assert events[0].overall == 0.0
+    assert events[-1].message == "Concluído."
+    assert_overall_monotonic(events)
+    assert [step for step, _ in itertools.groupby(e.step for e in events)] == ALL_STEPS
+    messages = {e.message for e in events}
+    assert {"Separando a voz…", "Transcrevendo…", "Montando as legendas…"} <= messages
+
+
+def test_progress_weights_are_normalized_for_the_steps_that_run(video: Path) -> None:
+    harness = Harness()
+    harness.run(make_job(video, outputs=OutputSelection(True, False, False)))
+    end_of_separation = [
+        e.overall for e in harness.events if e.step is StepName.SEPARATE and e.fraction == 1.0
+    ]
+    assert end_of_separation[-1] == pytest.approx((0.05 + 0.35) / (0.05 + 0.35 + 0.05))
+    assert_overall_monotonic(harness.events)
+
+
+def test_step_weights_sum_to_one() -> None:
+    weights = step_weights([StepName.EXTRACT_AUDIO, StepName.SEPARATE, StepName.EXPORT])
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert set(config.STEP_WEIGHTS) >= set(ALL_STEPS)
+
+
+def test_tracker_clamps_fractions_and_never_goes_back() -> None:
+    events: list[ProgressEvent] = []
+    tracker = ProgressTracker([StepName.SEPARATE, StepName.EXPORT], events.append)
+    tracker.report(StepName.SEPARATE, 0.8, "a")
+    tracker.report(StepName.SEPARATE, 0.1, "b")  # etapa recomeçou (volta para a CPU)
+    tracker.report(StepName.SEPARATE, 1.5, "c")
+    tracker.report(StepName.SEPARATE, -0.5, "d")
+    assert [e.fraction for e in events] == [0.8, 0.1, 1.0, 0.0]
+    overall = [e.overall for e in events]
+    assert overall == sorted(overall)
+    assert overall[1] == overall[0]
+
+
+# --- Fallback, avisos e dispositivo ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("separator_falls_back", "label", "step"),
+    [(True, "Separação da voz", StepName.SEPARATE), (False, "Transcrição", StepName.TRANSCRIBE)],
+)
+def test_gpu_fallback_becomes_warning_and_progress_never_goes_back(
+    video: Path, separator_falls_back: bool, label: str, step: StepName
+) -> None:
+    harness = Harness(
+        separator=FakeSeparator(fall_back=separator_falls_back),
+        transcriber=FakeTranscriber(fall_back=not separator_falls_back),
+    )
+    result = harness.run(make_job(video))
+    assert result.warnings == (f"{label}: {FALLBACK_REASON}",)
+    assert result.device_used is Device.CPU
+    assert_overall_monotonic(harness.events)
+    retry = [e for e in harness.events if "Refazendo na CPU…" in e.message]
+    assert retry and all(e.step is step for e in retry)
+
+
+def test_cpu_decision_means_cpu_used(video: Path) -> None:
+    harness = Harness(steps=Steps(device=Device.CPU))
+    result = harness.run(make_job(video))
+    assert result.device_used is Device.CPU
+    assert harness.separator.last_device is Device.CPU
+    assert harness.events[0].message.endswith("Usando a CPU.")
+
+
+# --- Exceções inesperadas --------------------------------------------------------------
+
+
+def test_unexpected_exception_becomes_generic_error_with_traceback_in_log(
+    video: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    harness = Harness()
+    harness.steps.failures[StepName.BUILD_SUBTITLES] = RuntimeError("bug interno")
+    with (
+        caplog.at_level(logging.ERROR, logger="separador.pipeline"),
+        pytest.raises(SeparadorError) as caught,
+    ):
+        harness.run(make_job(video))
+    assert type(caught.value) is SeparadorError
+    assert caught.value.user_message == "Ocorreu um erro inesperado. Veja o arquivo de log."
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert any(record.exc_info for record in caplog.records)
+    assert not folder_of(video).exists()
+
+
+def test_final_summary_is_logged(video: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="separador.pipeline"):
+        Harness(separator=FakeSeparator(fall_back=True)).run(make_job(video))
+    text = caplog.text
+    assert "Trabalho concluído" in text
+    assert "voz.wav, fundo.wav, legenda.srt" in text
+    assert "separate:" in text
+    assert FALLBACK_REASON in text
+
+
+# --- Motores entre trabalhos -----------------------------------------------------------
+
+
+def test_engines_are_kept_between_jobs_and_released_after_each_step(video: Path) -> None:
+    harness = Harness()
+    harness.run(make_job(video))
+    harness.run(make_job(video))
+    assert harness.created == {"separator": 1, "transcriber": 1}
+    assert harness.separator.calls == 2
+    assert harness.separator.releases == 2
+    assert harness.transcriber.releases == 2
+    assert not harness.separator.loaded
+    assert not harness.transcriber.loaded
+
+
+def test_models_stay_loaded_when_release_is_disabled(
+    video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "RELEASE_MODELS_BETWEEN_STEPS", False)
+    harness = Harness()
+    harness.run(make_job(video))
+    assert harness.separator.releases == 0
+    assert harness.separator.loaded and harness.transcriber.loaded
+
+
+def test_engine_is_released_even_when_its_step_fails(video: Path) -> None:
+    harness = Harness()
+    harness.steps.failures[StepName.TRANSCRIBE] = ERROR
+    with pytest.raises(SeparadorError):
+        harness.run(make_job(video))
+    assert harness.transcriber.releases == 1

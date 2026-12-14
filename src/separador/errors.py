@@ -47,6 +47,10 @@ class SubtitleError(SeparadorError):
     """Falha ao montar ou gravar a legenda."""
 
 
+class ExportError(SeparadorError):
+    """Falha ao gravar os arquivos finais na pasta de saída."""
+
+
 class TranslationError(SeparadorError):
     """Falha ao traduzir a legenda."""
 

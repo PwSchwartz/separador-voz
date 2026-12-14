@@ -285,6 +285,14 @@ class DemucsSeparator:
             ) from exc
         return result
 
+    def release(self) -> None:
+        """Descarta o modelo e devolve ao driver a memória da GPU que o PyTorch guardou."""
+        if self._model is None:
+            return
+        self._model = None
+        _free_gpu_memory()
+        logger.info("Modelo de separação liberado da memória.")
+
     def _get_model(self) -> StemModel:
         """Carrega o modelo na primeira vez e o reaproveita depois."""
         if self._model is None:
@@ -372,14 +380,19 @@ class DemucsSeparator:
         return model.separate(audio, "cpu")
 
     def _fall_back_to_cpu(self, reason: str, detail: str) -> None:
-        gc.collect()
-        try:
-            torch.cuda.empty_cache()
-        except Exception as exc:  # com o CUDA quebrado, até liberar a memória pode falhar
-            logger.debug("torch.cuda.empty_cache falhou: %s", exc)
+        _free_gpu_memory()
         logger.warning("Separação: %s Detalhe: %s", reason, detail)
         self.last_device = Device.CPU
         self.last_fallback_reason = reason
+
+
+def _free_gpu_memory() -> None:
+    """Coleta o lixo e esvazia o cache de memória da GPU do PyTorch (sem GPU, nada faz)."""
+    gc.collect()
+    try:
+        torch.cuda.empty_cache()
+    except Exception as exc:  # com o CUDA quebrado, até liberar a memória pode falhar
+        logger.debug("torch.cuda.empty_cache falhou: %s", exc)
 
 
 def _overlaps(spans: Sequence[ChunkSpan], index: int, input_rate: int) -> tuple[int, int]:

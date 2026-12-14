@@ -13,6 +13,7 @@ SUBCLASSES = [
     errors.SeparationError,
     errors.TranscriptionError,
     errors.SubtitleError,
+    errors.ExportError,
     errors.TranslationError,
     errors.HardwareError,
     errors.ProcessingCancelled,

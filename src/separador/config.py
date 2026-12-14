@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Final
 
 from separador import __version__
-from separador.models import Device, Precision
+from separador.models import Device, Precision, StepName
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 APP_VERSION: Final[str] = __version__
@@ -47,6 +47,29 @@ NVIDIA_SMI_TIMEOUT_SECONDS: Final[float] = 5.0
 OUTPUT_VOICE: Final[str] = "voz.wav"
 OUTPUT_BACKGROUND: Final[str] = "fundo.wav"
 OUTPUT_SUBTITLES: Final[str] = "legenda.srt"
+
+# Pipeline
+# Motores usados por padrão (nomes do registro em engines/defaults.py).
+DEFAULT_SEPARATOR: Final[str] = "demucs"
+DEFAULT_TRANSCRIBER: Final[str] = "faster-whisper"
+# Peso de cada etapa no progresso geral. O pipeline normaliza os pesos das etapas que
+# vão rodar (sem legenda, por exemplo, transcrever e montar ficam de fora). A tradução
+# ganha peso no passo 3.1.
+STEP_WEIGHTS: Final[dict[StepName, float]] = {
+    StepName.EXTRACT_AUDIO: 0.05,
+    StepName.SEPARATE: 0.35,
+    StepName.TRANSCRIBE: 0.50,
+    StepName.BUILD_SUBTITLES: 0.05,
+    StepName.EXPORT: 0.05,
+}
+# Manter a pasta de trabalho (áudio extraído, voz e fundo intermediários) para depuração.
+KEEP_WORK_FILES: Final[bool] = False
+# Liberar cada modelo de IA ao fim da sua etapa (o Demucs sai da GPU antes do Whisper
+# entrar), para caber em GPUs de 4 GB. Com False, os modelos ficam carregados entre
+# trabalhos, o que acelera vários vídeos seguidos em GPUs grandes.
+RELEASE_MODELS_BETWEEN_STEPS: Final[bool] = True
+# Pasta de trabalho temporária, criada (oculta) dentro da pasta de saída de cada vídeo.
+WORK_DIRNAME: Final[str] = ".trabalho"
 
 # Arquivos SRT
 # Gravação em UTF-8 com BOM e fim de linha CRLF: assim o Vegas e outros programas do

@@ -17,14 +17,48 @@ from separador.models import (
 )
 
 PROGRESS_STEPS = (0.0, 0.5, 1.0)
+FALLBACK_REASON = "Não foi possível usar a GPU (teste); o processamento continuou na CPU."
 
 
-class FakeSeparator:
-    """Cria arquivos vazios de voz e fundo na pasta de saída."""
+class FakeEngine:
+    """Parte comum dos motores falsos: carga do modelo, release e volta para a CPU.
+
+    Com `fall_back=True`, simula uma falha da GPU no meio da etapa: o progresso
+    vai até 0,5, volta a 0 e recomeça na CPU, como faz o faster-whisper real.
+    """
 
     name: str = "fake"
-    last_device: Device | None = None
-    last_fallback_reason: str | None = None
+
+    def __init__(self, fall_back: bool = False) -> None:
+        self.fall_back = fall_back
+        self.last_device: Device | None = None
+        self.last_fallback_reason: str | None = None
+        self.loaded = False
+        self.calls = 0
+        self.releases = 0
+
+    def release(self) -> None:
+        self.loaded = False
+        self.releases += 1
+
+    def _run(self, device: Device, on_progress: FractionCallback, cancel: CancelToken) -> None:
+        self.calls += 1
+        self.loaded = True
+        self.last_device = Device.CPU if device is Device.AUTO else device
+        self.last_fallback_reason = None
+        if self.fall_back and self.last_device is Device.CUDA:
+            for fraction in PROGRESS_STEPS[:2]:
+                cancel.raise_if_cancelled()
+                on_progress(fraction)
+            self.last_device = Device.CPU
+            self.last_fallback_reason = FALLBACK_REASON
+        for fraction in PROGRESS_STEPS:
+            cancel.raise_if_cancelled()
+            on_progress(fraction)
+
+
+class FakeSeparator(FakeEngine):
+    """Cria arquivos de voz e fundo (com conteúdo fixo) na pasta de saída."""
 
     def separate(
         self,
@@ -34,23 +68,16 @@ class FakeSeparator:
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> SeparationResult:
-        self.last_device = Device.CPU if device is Device.AUTO else device
-        for fraction in PROGRESS_STEPS:
-            cancel.raise_if_cancelled()
-            on_progress(fraction)
+        self._run(device, on_progress, cancel)
         voice = output_dir / config.OUTPUT_VOICE
         background = output_dir / config.OUTPUT_BACKGROUND
-        voice.touch()
-        background.touch()
+        voice.write_bytes(b"voz")
+        background.write_bytes(b"fundo")
         return SeparationResult(voice_path=voice, background_path=background)
 
 
-class FakeTranscriber:
+class FakeTranscriber(FakeEngine):
     """Devolve sempre a mesma transcrição curta."""
-
-    name: str = "fake"
-    last_device: Device | None = None
-    last_fallback_reason: str | None = None
 
     def transcribe(
         self,
@@ -61,10 +88,7 @@ class FakeTranscriber:
         on_progress: FractionCallback,
         cancel: CancelToken,
     ) -> Transcript:
-        self.last_device = Device.CPU if device is Device.AUTO else device
-        for fraction in PROGRESS_STEPS:
-            cancel.raise_if_cancelled()
-            on_progress(fraction)
+        self._run(device, on_progress, cancel)
         words = (
             Word(text="olá", start=0.0, end=0.5, probability=0.99),
             Word(text="mundo", start=0.6, end=1.2, probability=0.95),

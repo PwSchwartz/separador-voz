@@ -11,6 +11,7 @@ from separador.models import (
     Cue,
     Device,
     DeviceDecision,
+    ExportedFiles,
     GpuInfo,
     HardwareInfo,
     JobConfig,
@@ -297,8 +298,18 @@ def test_job_result_valid() -> None:
         translated_subtitle_path=None,
         detected_language="pt",
         elapsed_seconds=12.5,
+        output_folder=Path("saida/jogo"),
+        device_used=Device.CUDA,
+        warnings=(),
+        step_seconds={StepName.SEPARATE: 3.0},
     )
     assert result.elapsed_seconds == 12.5
+    assert result.step_seconds[StepName.SEPARATE] == 3.0
+
+
+def test_exported_files() -> None:
+    files = ExportedFiles(voice_path=None, background_path=None, subtitle_path=Path("a.srt"))
+    assert files.subtitle_path == Path("a.srt")
 
 
 # --- ProgressEvent -------------------------------------------------------------
@@ -306,11 +317,16 @@ def test_job_result_valid() -> None:
 
 @pytest.mark.parametrize("fraction", [0.0, 0.5, 1.0])
 def test_progress_event_valid(fraction: float) -> None:
-    event = ProgressEvent(step=StepName.SEPARATE, fraction=fraction, message="Separando")
+    event = ProgressEvent(
+        step=StepName.SEPARATE, fraction=fraction, overall=fraction / 2, message="Separando"
+    )
     assert event.fraction == fraction
+    assert event.overall == fraction / 2
 
 
 @pytest.mark.parametrize("fraction", [-0.1, 1.1])
 def test_progress_event_invalid(fraction: float) -> None:
     with pytest.raises(InvalidDataError):
-        ProgressEvent(step=StepName.SEPARATE, fraction=fraction, message="x")
+        ProgressEvent(step=StepName.SEPARATE, fraction=fraction, overall=0.5, message="x")
+    with pytest.raises(InvalidDataError):
+        ProgressEvent(step=StepName.SEPARATE, fraction=0.5, overall=fraction, message="x")

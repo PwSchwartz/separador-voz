@@ -302,6 +302,14 @@ class FasterWhisperTranscriber:
             segments=tuple(s for s in segments if s is not None),
         )
 
+    def release(self) -> None:
+        """Descarta todos os modelos carregados; o CTranslate2 devolve a memória da GPU."""
+        if not self._models:
+            return
+        self._models.clear()
+        gc.collect()
+        logger.info("Modelos de transcrição liberados da memória.")
+
     def _get_model(self, model_name: str, device: Device) -> WhisperModelLike:
         """Carrega o modelo na primeira vez para cada (modelo, dispositivo)."""
         key = (model_name, device)

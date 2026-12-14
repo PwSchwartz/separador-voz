@@ -11,7 +11,10 @@ Regras comuns a todos os motores:
   aviso no log) e só lançam erro se a CPU também falhar; o cancelamento nunca
   dispara essa volta. Depois de cada chamada, `last_device` diz o dispositivo
   efetivamente usado (CPU ou CUDA) e `last_fallback_reason` explica, em
-  português, por que a GPU foi abandonada (None se não foi).
+  português, por que a GPU foi abandonada (None se não foi);
+- `release()` descarta o modelo carregado e devolve a memória (inclusive a da
+  GPU); a próxima chamada carrega o modelo de novo. Chamar mais de uma vez, ou
+  antes de qualquer uso, não tem efeito nem lança erro.
 """
 
 from collections.abc import Sequence
@@ -48,6 +51,10 @@ class Separator(Protocol):
         """
         ...
 
+    def release(self) -> None:
+        """Libera o modelo e a memória que ele ocupa (pode ser chamado várias vezes)."""
+        ...
+
 
 class Transcriber(Protocol):
     """Transcreve a fala de um áudio, com tempos por palavra."""
@@ -75,6 +82,10 @@ class Transcriber(Protocol):
         Lança TranscriptionError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
+        ...
+
+    def release(self) -> None:
+        """Libera o modelo e a memória que ele ocupa (pode ser chamado várias vezes)."""
         ...
 
 

@@ -259,7 +259,12 @@ class JobConfig:
 
 @dataclass(frozen=True, slots=True)
 class JobResult:
-    """Resultado de um processamento concluído."""
+    """Resultado de um processamento concluído.
+
+    `device_used` é CUDA só se todos os motores terminaram na GPU; `warnings` traz
+    avisos para o usuário, em português (por exemplo, a volta para a CPU), e
+    `step_seconds` o tempo de cada etapa executada.
+    """
 
     voice_path: Path | None
     background_path: Path | None
@@ -267,19 +272,37 @@ class JobResult:
     translated_subtitle_path: Path | None
     detected_language: str | None
     elapsed_seconds: float
+    output_folder: Path
+    device_used: Device
+    warnings: tuple[str, ...]
+    step_seconds: dict[StepName, float]
+
+
+@dataclass(frozen=True, slots=True)
+class ExportedFiles:
+    """Arquivos gravados na pasta de saída pela etapa de exportação."""
+
+    voice_path: Path | None
+    background_path: Path | None
+    subtitle_path: Path | None
 
 
 @dataclass(frozen=True, slots=True)
 class ProgressEvent:
-    """Aviso de progresso emitido pelas etapas."""
+    """Aviso de progresso: `fraction` é o da etapa e `overall` o do trabalho inteiro."""
 
     step: StepName
     fraction: float
+    overall: float
     message: str
 
     def __post_init__(self) -> None:
         if not 0 <= self.fraction <= 1:
             raise InvalidDataError(f"Progresso: a fração deve estar entre 0 e 1 ({self.fraction}).")
+        if not 0 <= self.overall <= 1:
+            raise InvalidDataError(
+                f"Progresso: o progresso geral deve estar entre 0 e 1 ({self.overall})."
+            )
 
 
 ProgressCallback: TypeAlias = Callable[[ProgressEvent], None]
