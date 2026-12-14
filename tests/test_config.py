@@ -21,6 +21,9 @@ def test_constants() -> None:
     assert config.OUTPUT_VOICE == "voz.wav"
     assert config.OUTPUT_BACKGROUND == "fundo.wav"
     assert config.OUTPUT_SUBTITLES == "legenda.srt"
+    assert config.SRT_ENCODING == "utf-8-sig"  # UTF-8 com BOM
+    assert config.SRT_NEWLINE == "\r\n"
+    assert config.SRT_READ_ENCODING == "utf-8-sig"  # aceita com ou sem BOM
     assert all(ext.startswith(".") for ext in config.SUPPORTED_VIDEO_EXTENSIONS)
 
 

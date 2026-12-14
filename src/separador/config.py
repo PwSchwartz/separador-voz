@@ -48,6 +48,14 @@ OUTPUT_VOICE: Final[str] = "voz.wav"
 OUTPUT_BACKGROUND: Final[str] = "fundo.wav"
 OUTPUT_SUBTITLES: Final[str] = "legenda.srt"
 
+# Arquivos SRT
+# Gravação em UTF-8 com BOM e fim de linha CRLF: assim o Vegas e outros programas do
+# Windows reconhecem a codificação e mostram os acentos corretamente.
+SRT_ENCODING: Final[str] = "utf-8-sig"
+SRT_NEWLINE: Final[str] = "\r\n"
+# Leitura em UTF-8 aceitando arquivos com ou sem BOM ("utf-8-sig" remove o BOM se houver).
+SRT_READ_ENCODING: Final[str] = "utf-8-sig"
+
 # Entrada
 SUPPORTED_VIDEO_EXTENSIONS: Final[tuple[str, ...]] = (
     ".mp4",
