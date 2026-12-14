@@ -255,6 +255,7 @@ class JobConfig:
     device: Device = Device.AUTO
     outputs: OutputSelection = field(default_factory=OutputSelection)
     subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
+    keep_work_files: bool = False  # manter a pasta de trabalho (ou KEEP_WORK_FILES no config)
 
 
 @dataclass(frozen=True, slots=True)

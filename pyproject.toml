@@ -1,7 +1,7 @@
 [project]
 name = "separador"
 version = "0.1.0"
-description = "Separa voz e fundo de gravaÃ§Ãµes de gameplay e gera legendas .srt."
+description = "Separa voz e fundo de gravações de gameplay e gera legendas .srt."
 readme = "README.md"
 authors = [
     { name = "patri", email = "129524940+PwSchwartz@users.noreply.github.com" }
@@ -15,15 +15,19 @@ dependencies = [
     "nvidia-cublas-cu12>=12.9,<12.9.3",
     "soundfile>=0.14.0",
     "torch>=2.15",
+    "typer>=0.29.3",
 ]
 
+[project.scripts]
+separador = "separador.cli:app"
+
 [tool.uv]
-# O app mira Windows (Vegas, .exe na v2); Linux fica por conveniÃªncia. Sem macOS Intel,
+# O app mira Windows (Vegas, .exe na v2); Linux fica por conveniência. Sem macOS Intel,
 # que obrigaria a usar torch < 2.3 e numpy < 2 por causa do demucs.
 environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
 
-# Wheels do PyTorch com CUDA 13.2 (torch 2.15, estÃ¡vel em dez/2026; driver NVIDIA >= 580).
-# explicit = true: este Ã­ndice sÃ³ Ã© usado para os pacotes listados em [tool.uv.sources].
+# Wheels do PyTorch com CUDA 13.2 (torch 2.15, estável em dez/2026; driver NVIDIA >= 580).
+# explicit = true: este índice só é usado para os pacotes listados em [tool.uv.sources].
 [[tool.uv.index]]
 name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
@@ -64,18 +68,18 @@ strict = true
 files = ["src"]
 mypy_path = "src"
 
-# Pacotes de terceiros sem tipos (sem py.typed nem stubs). SÃ³ isso Ã© relaxado.
+# Pacotes de terceiros sem tipos (sem py.typed nem stubs). Só isso é relaxado.
 [[tool.mypy.overrides]]
 module = ["soundfile", "faster_whisper", "faster_whisper.*", "ctranslate2"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# "-ra" lista pulados (s), falhas (f), erros (E) e xfail/xpass. NÃ£o acrescente "-rs":
-# o pytest usa sÃ³ o Ãºltimo "-r", e "-rs" esconderia o resumo das falhas.
+# "-ra" lista pulados (s), falhas (f), erros (E) e xfail/xpass. Não acrescente "-rs":
+# o pytest usa só o último "-r", e "-rs" esconderia o resumo das falhas.
 addopts = "-ra"
 markers = [
-    "ffmpeg: testes de integraÃ§Ã£o que precisam do FFmpeg instalado (pulados se ausente)",
-    "gpu: testes de integraÃ§Ã£o que precisam do nvidia-smi (pulados se ausente)",
-    "models: testes com modelos de IA reais (baixam os pesos na primeira execuÃ§Ã£o)",
+    "ffmpeg: testes de integração que precisam do FFmpeg instalado (pulados se ausente)",
+    "gpu: testes de integração que precisam do nvidia-smi (pulados se ausente)",
+    "models: testes com modelos de IA reais (baixam os pesos na primeira execução)",
 ]

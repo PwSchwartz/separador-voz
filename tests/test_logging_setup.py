@@ -85,3 +85,14 @@ def test_keeps_foreign_handlers() -> None:
         assert foreign in root.handlers
     finally:
         root.removeHandler(foreign)
+
+
+def test_custom_console_handler_replaces_default_and_keeps_its_level() -> None:
+    custom = logging.StreamHandler()
+    custom.setLevel(logging.WARNING)
+    configure_logging(console_handler=custom)
+    handlers = own_handlers()
+    assert handlers == [custom]
+    assert custom.level == logging.WARNING
+    configure_logging()  # reconfigurar remove o handler personalizado
+    assert custom not in logging.getLogger().handlers

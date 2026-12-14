@@ -56,9 +56,9 @@ def create_work_dir(output_folder: Path) -> Path:
     return work_dir
 
 
-def cleanup_work_dir(work_dir: Path) -> None:
-    """Apaga a pasta de trabalho, a menos que KEEP_WORK_FILES peça para mantê-la."""
-    if config.KEEP_WORK_FILES:
+def cleanup_work_dir(work_dir: Path, keep: bool = False) -> None:
+    """Apaga a pasta de trabalho, a menos que `keep` ou KEEP_WORK_FILES peçam para mantê-la."""
+    if keep or config.KEEP_WORK_FILES:
         logger.info("Arquivos de trabalho mantidos para depuração em %s", work_dir)
         return
     remove_tree(work_dir)

@@ -11,15 +11,24 @@ _CONSOLE_HANDLER_NAME = "separador.console"
 _FILE_HANDLER_NAME = "separador.file"
 
 
-def configure_logging(level: int = logging.INFO, log_dir: Path | None = None) -> Path | None:
+def configure_logging(
+    level: int = logging.INFO,
+    log_dir: Path | None = None,
+    console_handler: logging.Handler | None = None,
+) -> Path | None:
     """Configura o logger raiz e devolve o caminho do arquivo de log, se houver.
 
-    Pode ser chamada mais de uma vez: os handlers criados antes são substituídos.
+    `console_handler` substitui o handler de console padrão (a CLI usa um que
+    escreve acima da barra de progresso); o nível dele é respeitado. Pode ser
+    chamada mais de uma vez: os handlers criados antes são substituídos.
     """
     root = logging.getLogger()
     root.setLevel(level)
     _remove_own_handlers(root)
-    root.addHandler(_console_handler())
+    if console_handler is None:
+        console_handler = _console_handler()
+    console_handler.set_name(_CONSOLE_HANDLER_NAME)
+    root.addHandler(console_handler)
     if log_dir is None:
         return None
     log_path = log_dir / config.LOG_FILENAME

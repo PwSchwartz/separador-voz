@@ -55,6 +55,12 @@ def test_cleanup_work_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     workspace.cleanup_work_dir(work_dir)  # já apagada: sem erro
 
 
+def test_cleanup_work_dir_keep_argument(tmp_path: Path) -> None:
+    work_dir = workspace.create_work_dir(tmp_path)
+    workspace.cleanup_work_dir(work_dir, keep=True)
+    assert work_dir.exists()
+
+
 def test_remove_tree_failure_only_warns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -274,6 +274,11 @@ def test_leftover_work_dir_is_discarded_before_starting(video: Path) -> None:
     assert not work_dir.exists()
 
 
+def test_keep_work_files_from_job(video: Path) -> None:
+    Harness().run(make_job(video, keep_work_files=True))
+    assert (folder_of(video) / config.WORK_DIRNAME).is_dir()
+
+
 def test_keep_work_files(video: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "KEEP_WORK_FILES", True)
     Harness().run(make_job(video))

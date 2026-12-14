@@ -22,6 +22,7 @@ from separador.engines.defaults import register_default_engines
 from separador.engines.registry import EngineRegistry, separators, transcribers, translators
 from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
 from separador.hardware import choose_device, detect_hardware
+from separador.media.ffmpeg import probe_media
 from separador.models import (
     Cue,
     Device,
@@ -30,6 +31,7 @@ from separador.models import (
     FractionCallback,
     JobConfig,
     JobResult,
+    MediaInfo,
     OutputSelection,
     Precision,
     ProgressCallback,
@@ -46,6 +48,11 @@ from separador.steps.separate import run_separation
 from separador.steps.transcribe import run_transcription
 
 logger = logging.getLogger(__name__)
+
+# Marca registros de log cujo conteúdo também chega a quem chamou o pipeline (o erro
+# lançado ou JobResult.warnings): uma interface que já mostra isso pode filtrá-los.
+REPORTED_TO_CALLER = "reported_to_caller"
+_REPORTED = {REPORTED_TO_CALLER: True}
 
 T = TypeVar("T")
 
@@ -226,7 +233,9 @@ class Pipeline:
             logger.info("Processamento de %s cancelado.", job.input_path.name)
             raise
         except SeparadorError as error:
-            logger.error("Processamento de %s falhou: %s", job.input_path.name, error)
+            logger.error(
+                "Processamento de %s falhou: %s", job.input_path.name, error, extra=_REPORTED
+            )
             raise
         except Exception as exc:
             logger.exception("Erro inesperado no processamento de %s.", job.input_path.name)
@@ -246,9 +255,15 @@ class Pipeline:
             succeeded = True
             return result
         finally:
-            workspace.cleanup_work_dir(work_dir)
+            workspace.cleanup_work_dir(work_dir, keep=job.keep_work_files)
             if created and not succeeded:
                 workspace.remove_if_empty(output_folder)
+
+
+def inspect_media(path: Path) -> MediaInfo:
+    """Valida o arquivo e lê a duração e as faixas de áudio (sem processar nada)."""
+    validate_input(path)
+    return probe_media(path)
 
 
 def validate_job(job: JobConfig) -> None:
@@ -409,4 +424,4 @@ def log_summary(result: JobResult) -> None:
         timings,
     )
     for warning in result.warnings:
-        logger.warning("Aviso do trabalho: %s", warning)
+        logger.warning("Aviso do trabalho: %s", warning, extra=_REPORTED)

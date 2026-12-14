@@ -97,6 +97,15 @@ LOG_MAX_BYTES: Final[int] = 1_000_000  # 1 MB
 LOG_BACKUP_COUNT: Final[int] = 3
 LOG_CONSOLE_FORMAT: Final[str] = "%(levelname)s: %(message)s"
 LOG_FILE_FORMAT: Final[str] = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
+# Subpasta de app_data_dir() onde fica o arquivo de log.
+LOG_DIRNAME: Final[str] = "logs"
+
+# Códigos de saída da linha de comando
+EXIT_OK: Final[int] = 0
+EXIT_ERROR: Final[int] = 1  # todos os vídeos falharam (ou um erro antes de começar)
+EXIT_USAGE: Final[int] = 2  # argumentos inválidos (o mesmo código do Typer/Click)
+EXIT_PARTIAL: Final[int] = 3  # vários vídeos, e ao menos um falhou
+EXIT_CANCELLED: Final[int] = 130  # Ctrl+C (convenção: 128 + SIGINT)
 
 
 def translated_subtitles_filename(language: str) -> str:
