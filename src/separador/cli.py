@@ -564,6 +564,12 @@ def not_reported_to_caller(record: logging.LogRecord) -> bool:
     return not getattr(record, REPORTED_TO_CALLER, False)
 
 
+def not_third_party_notice(record: logging.LogRecord) -> bool:
+    """Filtro do console: avisos do huggingface_hub (abaixo de ERROR) ficam só no arquivo."""
+    is_huggingface = record.name.split(".")[0] == config.HUGGINGFACE_LOGGER
+    return not (is_huggingface and record.levelno < logging.ERROR)
+
+
 def setup_logging(console: Console, details: bool) -> Path | None:
     """Log completo no arquivo; no console, só avisos e erros (tudo com --detalhes).
 
@@ -574,6 +580,8 @@ def setup_logging(console: Console, details: bool) -> Path | None:
     )
     handler.setLevel(logging.INFO if details else logging.WARNING)
     handler.addFilter(not_reported_to_caller)
+    if not details:
+        handler.addFilter(not_third_party_notice)
     try:
         return configure_logging(logging.INFO, log_directory(), console_handler=handler)
     except OSError as error:

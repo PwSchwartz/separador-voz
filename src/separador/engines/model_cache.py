@@ -1,5 +1,6 @@
 """Pasta onde os motores guardam os modelos baixados do Hugging Face Hub."""
 
+import logging
 from pathlib import Path
 
 from separador import config
@@ -21,3 +22,16 @@ def use_models_dir() -> None:
     cache = huggingface_cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
     huggingface_hub.constants.HF_HUB_CACHE = str(cache)
+    route_huggingface_logs()
+
+
+def route_huggingface_logs() -> None:
+    """Faz os avisos do huggingface_hub passarem só pelo logging do aplicativo.
+
+    A biblioteca instala um handler próprio que escreve direto no stderr; sem ele, os
+    registros seguem para o logger raiz (arquivo de log e console, conforme a interface).
+    """
+    hf_logger = logging.getLogger(config.HUGGINGFACE_LOGGER)
+    for handler in list(hf_logger.handlers):
+        if type(handler) is logging.StreamHandler:
+            hf_logger.removeHandler(handler)

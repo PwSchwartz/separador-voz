@@ -97,6 +97,10 @@ LOG_MAX_BYTES: Final[int] = 1_000_000  # 1 MB
 LOG_BACKUP_COUNT: Final[int] = 3
 LOG_CONSOLE_FORMAT: Final[str] = "%(levelname)s: %(message)s"
 LOG_FILE_FORMAT: Final[str] = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
+# Logger do huggingface_hub. Os avisos dele (como os que o servidor manda pedindo um
+# HF_TOKEN, desnecessário para os modelos públicos) vão para o arquivo de log; no
+# console da CLI só aparecem com --detalhes.
+HUGGINGFACE_LOGGER: Final[str] = "huggingface_hub"
 # Subpasta de app_data_dir() onde fica o arquivo de log.
 LOG_DIRNAME: Final[str] = "logs"
 

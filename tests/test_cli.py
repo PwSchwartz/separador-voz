@@ -501,3 +501,34 @@ def test_format_seconds(seconds: float, expected: str) -> None:
 @pytest.mark.parametrize(("seconds", "expected"), [(15.0, "0:15"), (3723.4, "1:02:03")])
 def test_format_clock(seconds: float, expected: str) -> None:
     assert cli.format_clock(seconds) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "level", "shown"),
+    [
+        ("huggingface_hub.utils._http", logging.WARNING, False),
+        ("huggingface_hub", logging.ERROR, True),
+        ("separador.engines", logging.WARNING, True),
+        ("huggingface_hubx", logging.WARNING, True),
+    ],
+)
+def test_third_party_notices_stay_out_of_the_console(name: str, level: int, shown: bool) -> None:
+    record = logging.LogRecord(name, level, "", 0, "aviso", None, None)
+    assert cli.not_third_party_notice(record) is shown
+
+
+@pytest.mark.parametrize("details", [False, True])
+def test_huggingface_warning_only_with_details(
+    tmp_path: Path, pipeline: FakePipeline, monkeypatch: pytest.MonkeyPatch, details: bool
+) -> None:
+    def run_with_notice(
+        job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken
+    ) -> JobResult:
+        logging.getLogger("huggingface_hub.utils._http").warning("Please set a HF_TOKEN")
+        return make_result(job)
+
+    monkeypatch.setattr(pipeline, "run", run_with_notice)
+    args: list[str | Path] = ["processar", tmp_path / "a.mkv", *(["--detalhes"] if details else [])]
+    assert ("HF_TOKEN" in invoke(*args).output) is details
+    log = (tmp_path / "logs" / config.LOG_FILENAME).read_text(encoding="utf-8")
+    assert "HF_TOKEN" in log  # no arquivo de log, sempre
