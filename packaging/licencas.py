@@ -1,4 +1,4 @@
-"""Licenças de terceiros do app empacotado.
+"""Licença do app e licenças de terceiros do app empacotado.
 
 uv run python packaging/licencas.py verificar
     Confere se o packaging/LICENCAS-TERCEIROS.txt cita todas as distribuições Python
@@ -6,10 +6,10 @@ uv run python packaging/licencas.py verificar
     desenvolvimento e de build). Falha listando as que faltam.
 
 uv run python packaging/licencas.py copiar <pasta do app>
-    Copia para <pasta do app>/licencas os textos de licença de cada distribuição
-    (como vêm nos pacotes instalados), os textos da GPL e da LGPL versão 3
-    (packaging/licencas) e a licença do Python; e o LICENCAS-TERCEIROS.txt para a
-    raiz da pasta do app.
+    Copia para a raiz da pasta do app a licença do próprio app (LICENSE do repositório,
+    GPL-3.0, como LICENSE.txt) e o LICENCAS-TERCEIROS.txt; e para <pasta do app>/licencas
+    os textos de licença de cada distribuição (como vêm nos pacotes instalados), o da
+    LGPL versão 3 (packaging/licencas) e a licença do Python.
 """
 
 import re
@@ -21,8 +21,11 @@ from pathlib import Path
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from separador import config
+
 PACKAGING = Path(__file__).resolve().parent
-NOTICE = PACKAGING / "LICENCAS-TERCEIROS.txt"
+NOTICE = PACKAGING / config.THIRD_PARTY_NOTICES_FILENAME
+APP_LICENSE = PACKAGING.parent / "LICENSE"
 LICENSE_TEXTS = PACKAGING / "licencas"
 ROOT_DISTRIBUTION = "separador"
 LICENSE_FILE = re.compile(r"(licen[cs]e|copying|notice|authors)", re.IGNORECASE)
@@ -93,7 +96,8 @@ def copy_texts(app_dir: Path) -> int:
         copied += 1
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", target / "Python-LICENSE.txt")
     shutil.copyfile(NOTICE, app_dir / NOTICE.name)
-    print(f"{copied + 2} arquivo(s) de licença copiados para {target}.")
+    shutil.copyfile(APP_LICENSE, app_dir / config.APP_LICENSE_FILENAME)
+    print(f"{copied + 3} arquivo(s) de licença copiados para {target}.")
     return 0
 
 

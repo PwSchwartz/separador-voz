@@ -3,6 +3,8 @@ name = "separador"
 version = "0.1.0"
 description = "Separa voz e fundo de gravações de gameplay e gera legendas .srt."
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "patri", email = "129524940+PwSchwartz@users.noreply.github.com" }
 ]

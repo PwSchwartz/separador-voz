@@ -11,6 +11,13 @@ from separador.models import Device, Precision, StepName
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 APP_VERSION: Final[str] = __version__
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
+# Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
+# faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
+APP_LICENSE: Final[str] = "GPL-3.0-or-later"
+APP_LICENSE_NAME: Final[str] = "GNU GPL versão 3 ou posterior"
+# Na pasta do app empacotado, ao lado dos executáveis (copiados pelo packaging/licencas.py).
+APP_LICENSE_FILENAME: Final[str] = "LICENSE.txt"
+THIRD_PARTY_NOTICES_FILENAME: Final[str] = "LICENCAS-TERCEIROS.txt"
 # Identidade do app na barra de tarefas do Windows (agrupa as janelas e fixa o ícone).
 APP_USER_MODEL_ID: Final[str] = "SeparadorVoz.SeparadorDeVozELegendas"
 # Executáveis do app empacotado: a interface gráfica leva o APP_NAME.
@@ -176,6 +183,15 @@ def app_data_dir() -> Path:
     else:
         base = Path.home() / ".local" / "share"
     return base / APP_NAME
+
+
+def third_party_notices_path() -> Path:
+    """LICENCAS-TERCEIROS.txt: ao lado dos executáveis no app empacotado; no código-fonte,
+    na pasta packaging/ do repositório. O arquivo pode não existir (instalação sem ele).
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / THIRD_PARTY_NOTICES_FILENAME
+    return Path(__file__).resolve().parents[2] / "packaging" / THIRD_PARTY_NOTICES_FILENAME
 
 
 # Pesos dos modelos baixados (caches do Hugging Face Hub e do torch.hub apontam para cá).

@@ -1,6 +1,7 @@
 """Testes das configurações e constantes."""
 
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -59,3 +60,34 @@ def test_app_data_dir_does_not_create_folder(
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert not config.app_data_dir().exists()
+
+
+# --- Licença ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_app_license_matches_pyproject() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["license"] == config.APP_LICENSE == "GPL-3.0-or-later"
+    assert project["license-files"] == ["LICENSE"]
+
+
+def test_license_file_is_the_gpl_version_3() -> None:
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert "GNU GENERAL PUBLIC LICENSE" in text
+    assert "Version 3, 29 June 2007" in text
+
+
+def test_third_party_notices_in_the_source_tree() -> None:
+    path = config.third_party_notices_path()
+    assert path == ROOT / "packaging" / config.THIRD_PARTY_NOTICES_FILENAME
+    assert "GPL-3.0-or-later" in path.read_text(encoding="utf-8")
+
+
+def test_third_party_notices_next_to_the_packaged_executables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "separador.exe"))
+    assert config.third_party_notices_path() == tmp_path / "LICENCAS-TERCEIROS.txt"

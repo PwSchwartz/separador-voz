@@ -312,12 +312,14 @@ def test_restore_defaults_is_disabled_while_processing(
     assert window.restore_defaults_action.isEnabled()
 
 
-def test_settings_menu_has_both_actions(open_window: WindowFactory) -> None:
+def test_settings_menu_actions(open_window: WindowFactory) -> None:
     window = open_window()
     menu = window.settings_button.menu()
-    assert [action.text() for action in menu.actions()] == [
-        "Restaurar configurações padrão",
-        "Abrir pasta de logs",
+    assert [(action.text(), action.isSeparator()) for action in menu.actions()] == [
+        ("Restaurar configurações padrão", False),
+        ("Abrir pasta de logs", False),
+        ("", True),
+        ("Sobre", False),
     ]
 
 

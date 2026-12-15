@@ -19,6 +19,14 @@ Requer [uv](https://docs.astral.sh/uv/). O Python 3.11 é baixado automaticament
 uv sync
 ```
 
+## Licença
+
+Distribuído sob a [GNU General Public License versão 3 ou posterior](LICENSE)
+(GPL-3.0-or-later). O app empacotado inclui o PyAV, usado pelo faster-whisper, cujas
+bibliotecas trazem o libx264 e o libx265 (GPL); por isso o conjunto segue a GPL. As
+licenças dos componentes de terceiros e o motivo em detalhe estão em
+[packaging/LICENCAS-TERCEIROS.txt](packaging/LICENCAS-TERCEIROS.txt).
+
 ## Testes e verificações
 
 ```

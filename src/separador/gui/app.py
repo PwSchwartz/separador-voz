@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 from separador import config
@@ -24,6 +24,7 @@ ICONS_DIR = "icons"
 APP_ICON = "app.svg"
 FONT_FAMILY = "Segoe UI"
 FONT_POINT_SIZE = 10
+LINK_COLOR = "#F2A33A"  # destaque laranja do style.qss (o QSS não alcança links)
 
 
 def load_stylesheet() -> str:
@@ -47,6 +48,9 @@ def setup_application(app: QApplication) -> bool:
     app.setApplicationVersion(config.APP_VERSION)
     app.setWindowIcon(app_icon())
     app.setFont(QFont(FONT_FAMILY, FONT_POINT_SIZE))
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Link, QColor(LINK_COLOR))
+    app.setPalette(palette)
     app.setStyleSheet(load_stylesheet())
     return install_translator(app)
 

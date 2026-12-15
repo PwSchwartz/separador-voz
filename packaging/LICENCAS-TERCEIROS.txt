@@ -1,10 +1,34 @@
 Separador de Voz e Legendas - licenças de terceiros
 ====================================================
 
+
+Licença do aplicativo
+---------------------
+
+O Separador de Voz e Legendas é distribuído sob a GNU General Public License,
+versão 3 ou (a seu critério) qualquer versão posterior (GPL-3.0-or-later). O texto
+completo está em "LICENSE.txt", ao lado deste arquivo.
+
+Por que GPL: para ler o áudio, o faster-whisper usa o PyAV, cujas bibliotecas
+(pasta _internal\av.libs) incluem os codificadores libx264 e libx265, licenciados
+sob a GNU GPL versão 2 ou posterior. Como elas são carregadas no mesmo processo
+que o restante do aplicativo, o conjunto distribuído forma uma obra combinada que
+precisa seguir a GPL. Por isso o aplicativo inteiro é GPL-3.0-or-later, licença
+compatível com a GPL-2.0-or-later desses componentes e com as demais licenças
+listadas abaixo (LGPL, MIT, BSD, Apache-2.0 e outras).
+
+Quem distribuir o aplicativo deve oferecer junto o código-fonte correspondente,
+conforme a seção 6 da GPL-3.0.
+
+
+Componentes de terceiros
+------------------------
+
 Este aplicativo inclui software de terceiros, distribuído sob as licenças abaixo.
 Os textos completos estão na pasta "licencas", ao lado deste arquivo (uma subpasta
-por pacote Python, com a versão incluída, além de GPL-3.0.txt, LGPL-3.0.txt e
-Python-LICENSE.txt), e em "ffmpeg\LICENSE.txt".
+por pacote Python, com a versão incluída, além de LGPL-3.0.txt e
+Python-LICENSE.txt), em "ffmpeg\LICENSE.txt" e, para a GPL versão 3, em
+"LICENSE.txt".
 
 Bibliotecas sob a LGPL são DLLs ou módulos separados, que podem ser trocados por
 versões compatíveis modificadas pelo usuário. Os links indicam onde obter o
@@ -12,7 +36,7 @@ código-fonte correspondente.
 
 
 Componentes principais
-----------------------
+~~~~~~~~~~~~~~~~~~~~~~
 
 FFmpeg 9.1 (pasta "ffmpeg": ffmpeg.exe, ffprobe.exe e DLLs)
     Licença: GNU LGPL versão 3 ou posterior. Build "lgpl-shared" do projeto
@@ -62,7 +86,8 @@ PyAV (pacote av; pasta _internal\av.libs)
     libx264 e libx265 (GNU GPL versão 2 ou posterior), libvpx, libdav1d, libopus,
     libwebp e libvmaf (BSD), SVT-AV1 (BSD-3-Clause-Clear), libvpl (MIT), libiconv
     (LGPL-2.1), zlib (zlib), libgcc/libstdc++ (GPL com exceção de runtime) e
-    winpthreads (MIT).
+    winpthreads (MIT). O libx264 e o libx265 são o motivo de o aplicativo ser
+    distribuído sob a GPL (ver "Licença do aplicativo", acima).
     Código-fonte: https://github.com/PyAV-Org/PyAV e
     https://github.com/PyAV-Org/pyav-ffmpeg
 
@@ -84,7 +109,7 @@ PyInstaller (o carregador dos executáveis)
 
 
 Outros pacotes Python incluídos
--------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
     annotated-doc            MIT
     annotated-types          MIT

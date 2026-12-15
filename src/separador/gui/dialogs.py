@@ -2,6 +2,7 @@
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -68,6 +69,65 @@ class ErrorDialog(QDialog):
         layout.addLayout(buttons)
 
 
+NOTICES_LINK = "licencas-de-terceiros"
+
+
+def about_texts() -> list[str]:
+    """Linhas do diálogo "Sobre", de cima para baixo."""
+    return [
+        config.APP_NAME,
+        f"Versão {config.APP_VERSION}",
+        f"{config.APP_DESCRIPTION}.",
+        f"Licença: {config.APP_LICENSE_NAME} ({config.APP_LICENSE}).",
+    ]
+
+
+class AboutDialog(QDialog):
+    """Nome, versão, licença e o link para as licenças de terceiros."""
+
+    def __init__(
+        self,
+        notices: Path | None,
+        open_file: Callable[[Path], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Sobre")
+        self.setMinimumWidth(420)
+        self._notices = notices
+        self._open_file = open_file
+        layout = QVBoxLayout(self)
+        self.labels: list[QLabel] = []
+        for index, text in enumerate(about_texts()):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            if index == 0:
+                label.setObjectName("appTitle")
+            self.labels.append(label)
+            layout.addWidget(label)
+        self.notices_link = QLabel(self._notices_text())
+        self.notices_link.setWordWrap(True)
+        self.notices_link.linkActivated.connect(self._open_notices)
+        layout.addWidget(self.notices_link)
+        buttons = QHBoxLayout()
+        ok_button = QPushButton("OK")
+        ok_button.setObjectName("primary")
+        ok_button.setDefault(True)
+        ok_button.clicked.connect(self.accept)
+        buttons.addStretch()
+        buttons.addWidget(ok_button)
+        layout.addLayout(buttons)
+
+    def _notices_text(self) -> str:
+        if self._notices is None:
+            return f"Licenças de terceiros: {config.THIRD_PARTY_NOTICES_FILENAME} não encontrado."
+        return f'<a href="{NOTICES_LINK}">Licenças de terceiros</a>'
+
+    def _open_notices(self, link: str) -> None:
+        if link == NOTICES_LINK and self._notices is not None:
+            self._open_file(self._notices)
+
+
 class Dialogs:
     """Diálogos e ações do sistema usados pela janela."""
 
@@ -109,9 +169,21 @@ class Dialogs:
         )
         return answer is QMessageBox.StandardButton.Yes
 
+    def show_about(self, parent: QWidget, notices: Path | None) -> None:
+        AboutDialog(notices, self.open_file, parent).exec()
+
     def open_folder(self, folder: Path) -> None:
         """Abre a pasta no Explorador de Arquivos (ou no gerenciador do sistema)."""
-        if sys.platform == "win32":
-            os.startfile(folder)
-        else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        open_with_system(folder)
+
+    def open_file(self, path: Path) -> None:
+        """Abre o arquivo no programa associado (o Bloco de Notas, para .txt)."""
+        open_with_system(path)
+
+
+def open_with_system(path: Path) -> None:
+    """Abre pasta ou arquivo como um clique duplo no Explorador."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))

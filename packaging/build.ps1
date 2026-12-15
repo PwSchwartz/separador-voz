@@ -241,6 +241,8 @@ try {
         $script:AppVersion = Get-PythonValue 'config.APP_VERSION'
         $script:CliName = Get-PythonValue 'config.CLI_EXECUTABLE_NAME'
         $script:AutotestFlag = Get-PythonValue 'config.GUI_AUTOTEST_FLAG'
+        $script:AppLicenseFile = Get-PythonValue 'config.APP_LICENSE_FILENAME'
+        $script:NoticesFile = Get-PythonValue 'config.THIRD_PARTY_NOTICES_FILENAME'
         $script:AppDir = Join-Path $DistRoot $AppName
         Write-Host "    $AppName $AppVersion"
     }
@@ -306,6 +308,12 @@ try {
         }
         Invoke-Native 'Cópia das licenças' {
             uv run --no-sync python (Join-Path $Packaging 'licencas.py') copiar $AppDir
+        }
+        # A página de licença do instalador mostra estes dois, nesta ordem.
+        foreach ($name in $AppLicenseFile, $NoticesFile) {
+            if (-not (Test-Path -LiteralPath (Join-Path $AppDir $name))) {
+                Stop-Build "$name não foi copiado para a pasta do app."
+            }
         }
     }
 

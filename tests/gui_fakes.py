@@ -142,6 +142,7 @@ class FakeDialogs(Dialogs):
         self.errors: list[tuple[SeparadorError, Path | None]] = []
         self.confirmations = 0
         self.opened: list[Path] = []
+        self.about_notices: list[Path | None] = []
 
     def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
         self.video_starts.append(start)
@@ -164,3 +165,9 @@ class FakeDialogs(Dialogs):
 
     def open_folder(self, folder: Path) -> None:
         self.opened.append(folder)
+
+    def show_about(self, parent: QWidget, notices: Path | None) -> None:
+        self.about_notices.append(notices)
+
+    def open_file(self, path: Path) -> None:
+        self.opened.append(path)

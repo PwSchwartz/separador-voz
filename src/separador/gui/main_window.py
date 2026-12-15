@@ -201,6 +201,8 @@ class MainWindow(QMainWindow):
         self.restore_defaults_action = menu.addAction("Restaurar configurações padrão")
         self.open_logs_action = menu.addAction("Abrir pasta de logs")
         self.open_logs_action.setEnabled(self._log_path is not None)
+        menu.addSeparator()
+        self.about_action = menu.addAction("Sobre")
         self.settings_button.setMenu(menu)
         return self.settings_button
 
@@ -370,6 +372,7 @@ class MainWindow(QMainWindow):
         self.fixed_folder_radio.clicked.connect(self._use_fixed_folder)
         self.restore_defaults_action.triggered.connect(self._restore_defaults)
         self.open_logs_action.triggered.connect(self._open_logs)
+        self.about_action.triggered.connect(self._show_about)
         self.process_button.clicked.connect(self._process)
         self.cancel_button.clicked.connect(self._cancel)
         self.open_folder_button.clicked.connect(self._open_folder)
@@ -710,6 +713,10 @@ class MainWindow(QMainWindow):
         if self._dialogs.confirm_restore_defaults(self):
             self.apply_options(UserPreferences())
             self.save_now()
+
+    def _show_about(self) -> None:
+        notices = config.third_party_notices_path()
+        self._dialogs.show_about(self, notices if notices.is_file() else None)
 
     def _open_logs(self) -> None:
         if self._log_path is not None:
