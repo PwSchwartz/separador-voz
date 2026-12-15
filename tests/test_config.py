@@ -67,6 +67,21 @@ def test_app_data_dir_does_not_create_folder(
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def test_app_version_matches_pyproject() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["version"] == config.APP_VERSION == "2.0.0"
+
+
+def test_installer_app_id_never_changes() -> None:
+    # Mudar o AppId faz o instalador novo instalar outra cópia em vez de atualizar.
+    assert config.INSTALLER_APP_ID == "371F36C8-A08D-4A14-B318-DFD8AB27A421"
+
+
+def test_app_mutex_name_comes_from_the_app_name() -> None:
+    assert config.APP_MUTEX_NAME == "SeparadordeVozeLegendas.Aberto"
+    assert not set(config.APP_MUTEX_NAME) & {" ", ",", "\\"}
+
+
 def test_app_license_matches_pyproject() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["license"] == config.APP_LICENSE == "GPL-3.0-or-later"

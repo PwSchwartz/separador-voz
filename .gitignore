@@ -35,3 +35,6 @@ output/
 
 # Empacotamento (downloads do build.ps1)
 packaging/cache/
+
+# Instalador gerado pelo build.ps1
+packaging/output/

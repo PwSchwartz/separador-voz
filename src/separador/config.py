@@ -5,11 +5,12 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from separador import __version__
 from separador.models import Device, Precision, StepName
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
-APP_VERSION: Final[str] = __version__
+# Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
+# pyproject.toml repete o valor, conferido por tests/test_config.py).
+APP_VERSION: Final[str] = "2.0.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -18,6 +19,12 @@ APP_LICENSE_NAME: Final[str] = "GNU GPL versão 3 ou posterior"
 # Na pasta do app empacotado, ao lado dos executáveis (copiados pelo packaging/licencas.py).
 APP_LICENSE_FILENAME: Final[str] = "LICENSE.txt"
 THIRD_PARTY_NOTICES_FILENAME: Final[str] = "LICENCAS-TERCEIROS.txt"
+# AppId do instalador (Inno Setup). NUNCA mude: é por ele que uma versão nova atualiza a
+# instalada em vez de instalar outra cópia ao lado.
+INSTALLER_APP_ID: Final[str] = "371F36C8-A08D-4A14-B318-DFD8AB27A421"
+# Mutex nomeado criado pela interface enquanto está aberta: o instalador (AppMutex) o
+# usa para pedir que o app seja fechado antes de atualizar. Sem espaços nem vírgulas.
+APP_MUTEX_NAME: Final[str] = APP_NAME.replace(" ", "") + ".Aberto"
 # Identidade do app na barra de tarefas do Windows (agrupa as janelas e fixa o ícone).
 APP_USER_MODEL_ID: Final[str] = "SeparadorVoz.SeparadorDeVozELegendas"
 # Executáveis do app empacotado: a interface gráfica leva o APP_NAME.

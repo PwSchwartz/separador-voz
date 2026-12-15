@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Gera a pasta do aplicativo com o PyInstaller e verifica os executáveis.
+    Gera a pasta do aplicativo com o PyInstaller e o instalador com o Inno Setup, e testa os dois.
 
 .DESCRIPTION
     Etapas, parando no primeiro erro:
@@ -11,21 +11,33 @@
       4. copia o FFmpeg (build LGPL, baixada e conferida pelo SHA-256) e as licenças;
       5. testes de fumaça com os EXECUTÁVEIS, num ambiente com PATH reduzido (sem uv, sem
          Python e sem o FFmpeg do sistema, como num PC limpo);
-      6. mostra o tamanho da pasta e os 10 maiores componentes.
+      6. compila o instalador (packaging/installer.iss) com o ISCC do Inno Setup 6;
+      7. testes de fumaça com o INSTALADOR, numa pasta temporária: instalação silenciosa,
+         executáveis instalados, reinstalação por cima e desinstalação silenciosa; no fim
+         confere que nada do teste ficou em "Aplicativos instalados" nem no PATH;
+      8. mostra o tamanho da pasta, os 10 maiores componentes e o tamanho do instalador.
 
     Os modelos de IA continuam na pasta de dados do usuário (%LOCALAPPDATA%): se ainda
-    não estiverem lá, o teste de "processar" os baixa (precisa de internet).
+    não estiverem lá, o teste de "processar" os baixa (precisa de internet). A
+    desinstalação de teste é silenciosa e, por isso, nunca apaga esses dados.
 
 .PARAMETER FFmpegZip
     Zip de uma build "lgpl-shared" do FFmpeg já baixada. Sem ele, o script usa a build
     fixada abaixo (guardada em packaging/cache depois do primeiro download).
 
+.PARAMETER SemInstalador
+    Para depois dos testes de fumaça dos executáveis (não compila nem testa o instalador).
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SemInstalador
 #>
 [CmdletBinding()]
 param(
-    [string]$FFmpegZip
+    [string]$FFmpegZip,
+    [switch]$SemInstalador
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,12 +53,19 @@ $FFmpegUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/'
     'autobuild-2026-12-14-12-45/ffmpeg-n9.1-34-g0cad0744d7-win64-lgpl-shared-9.1.zip'
 $FFmpegSha256 = '8bf817dd094cb899615703aeee9a677483000679261118ad839eaf0a702bb187'
 
+# Compressão do instalador: lzma2/ultra64 (o nível máximo, no installer.iss). Dividir em
+# blocos comprimidos em paralelo deixa a compilação bem mais rápida e o arquivo quase igual.
+$LzmaBlockThreads = 8
+
 $Root = Split-Path -Parent $PSScriptRoot
 $Packaging = $PSScriptRoot
 $DistRoot = Join-Path $Root 'dist'
 $WorkDir = Join-Path $Root 'build\pyinstaller'
 $SmokeDir = Join-Path $Root 'build\fumaca'
 $CacheDir = Join-Path $Packaging 'cache'
+$InstallerWorkDir = Join-Path $Root 'build\instalador'
+$InstallerOutputDir = Join-Path $Packaging 'output'
+$UninstallRoot = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $Timings = [System.Collections.Generic.List[object]]::new()
 $BuildClock = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -127,7 +146,8 @@ function Invoke-Smoke {
         [string]$Exe,
         [string[]]$Arguments = @(),
         [int]$TimeoutSeconds = 600,
-        [switch]$NoOutput
+        [switch]$NoOutput,
+        [string]$PathValue = $CleanPath
     )
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Exe
@@ -141,7 +161,7 @@ function Invoke-Smoke {
         $info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
         $info.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     }
-    $info.EnvironmentVariables['PATH'] = $CleanPath
+    $info.EnvironmentVariables['PATH'] = $PathValue
     foreach ($name in 'PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'VIRTUAL_ENV', 'CONDA_PREFIX',
         'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON', 'SEPARADOR_FFMPEG_DIR', 'QT_PLUGIN_PATH',
         'QT_QPA_PLATFORM_PLUGIN_PATH') {
@@ -172,6 +192,251 @@ function Assert-Smoke([string]$Name, [object]$Result, [scriptblock]$Check) {
     }
     $SmokeResults.Add([pscustomobject]@{ Teste = $Name; Resultado = 'ok' })
     Write-Host "    ok: $Name" -ForegroundColor Green
+}
+
+# --- Instalador --------------------------------------------------------------------------
+
+function Find-Iscc {
+    # Caminhos padrão do Inno Setup 6 (para todos os usuários e só para o usuário atual).
+    $candidates = @()
+    if (${env:ProgramFiles(x86)}) {
+        $candidates += Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+    }
+    $candidates += Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    Stop-Build ("ISCC.exe (Inno Setup 6) não encontrado em:`n  " + ($candidates -join "`n  ") +
+        "`nInstale o Inno Setup 6 ou rode com -SemInstalador para gerar só a pasta do app.")
+}
+
+function New-InstallerLicense([string]$Path) {
+    # A página de licença mostra primeiro a licença do app e depois as de terceiros.
+    $rule = '=' * 78
+    $parts = foreach ($name in $AppLicenseFile, $NoticesFile) {
+        $text = [IO.File]::ReadAllText((Join-Path $AppDir $name))
+        "$rule`r`n$name`r`n$rule`r`n`r`n" + ($text.Trim() -replace '\r?\n', "`r`n")
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, ($parts -join "`r`n`r`n`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $true))
+}
+
+function Invoke-Iscc([string]$LicenseFile) {
+    $arguments = @(
+        '/Q',
+        "/DAppId=$InstallerAppId",
+        "/DAppName=$AppName",
+        "/DAppVersion=$AppVersion",
+        "/DGuiExe=$AppName.exe",
+        "/DCliName=$CliName",
+        "/DAppMutex=$AppMutex",
+        "/DSourceDir=$AppDir",
+        "/DLicenseFile=$LicenseFile",
+        "/DIconFile=$(Join-Path $Packaging 'icone.ico')",
+        "/DOutputDir=$InstallerOutputDir",
+        "/DOutputBaseFilename=$InstallerBaseName",
+        "/DLzmaBlockThreads=$LzmaBlockThreads",
+        (Join-Path $Packaging 'installer.iss')
+    )
+    Invoke-Native 'ISCC' { & $Iscc @arguments }
+}
+
+function Get-UserPathValue {
+    # O PATH do usuário como está no registro (sem expandir %VARIAVEIS%) e o tipo do valor.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($null -eq $key) { return $null }
+    try {
+        if (-not ($key.GetValueNames() -contains 'Path')) { return $null }
+        $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        return [pscustomobject]@{
+            Value = [string]$key.GetValue('Path', '', $options)
+            Kind = $key.GetValueKind('Path')
+        }
+    } finally {
+        $key.Dispose()
+    }
+}
+
+function Test-SameUserPath([object]$Left, [object]$Right) {
+    if ($null -eq $Left -or $null -eq $Right) { return ($null -eq $Left) -and ($null -eq $Right) }
+    return ($Left.Value -ceq $Right.Value) -and ($Left.Kind -eq $Right.Kind)
+}
+
+function Restore-UserPath([object]$Original) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        if ($null -ne $Original) {
+            $key.SetValue('Path', $Original.Value, $Original.Kind)
+        } elseif ($key.GetValueNames() -contains 'Path') {
+            $key.DeleteValue('Path')
+        }
+    } finally {
+        $key.Dispose()
+    }
+}
+
+function Get-PathEntryCount([object]$UserPath, [string]$Entry) {
+    if ($null -eq $UserPath) { return 0 }
+    $wanted = $Entry.TrimEnd('\')
+    return @($UserPath.Value.Split(';') | Where-Object { $_.TrimEnd('\') -ieq $wanted }).Count
+}
+
+function Get-AppUninstallEntries {
+    # Entradas de "Aplicativos instalados" do app: pelo AppId ou pelo nome exibido.
+    $views = @(
+        @{ Where = 'HKCU'; Hive = 'CurrentUser'; View = 'Registry64' },
+        @{ Where = 'HKLM'; Hive = 'LocalMachine'; View = 'Registry64' },
+        @{ Where = 'HKLM (32 bits)'; Hive = 'LocalMachine'; View = 'Registry32' }
+    )
+    foreach ($view in $views) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($view.Hive, $view.View)
+        $root = $base.OpenSubKey($UninstallRoot)
+        if ($null -eq $root) { continue }
+        foreach ($name in $root.GetSubKeyNames()) {
+            $entry = $root.OpenSubKey($name)
+            if ($null -eq $entry) { continue }
+            $display = [string]$entry.GetValue('DisplayName', '')
+            if ($name -eq $UninstallKeyName -or $display -eq $AppName) {
+                [pscustomobject]@{
+                    Where = $view.Where
+                    Key = $name
+                    Version = [string]$entry.GetValue('DisplayVersion', '')
+                    Location = [string]$entry.GetValue('InstallLocation', '')
+                    Uninstaller = ([string]$entry.GetValue('UninstallString', '')).Trim('"')
+                }
+            }
+            $entry.Dispose()
+        }
+        $root.Dispose()
+        $base.Dispose()
+    }
+}
+
+function Test-AppRunning {
+    foreach ($name in $AppMutex, "Global\$AppMutex") {
+        $mutex = $null
+        if ([System.Threading.Mutex]::TryOpenExisting($name, [ref]$mutex)) {
+            $mutex.Dispose()
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-StartMenuShortcut {
+    return Join-Path ([Environment]::GetFolderPath('Programs')) "$AppName.lnk"
+}
+
+function Assert-NoRealInstallation {
+    # Os testes instalam e desinstalam numa pasta temporária: nunca mexem numa instalação de
+    # verdade. Se houver uma, o build para em vez de arriscar removê-la.
+    $existing = @(Get-AppUninstallEntries)
+    if ($existing.Count -gt 0) {
+        $where = ($existing | ForEach-Object { "$($_.Where) $($_.Location)" }) -join '; '
+        Stop-Build ("O $AppName já está instalado neste PC ($where). Os testes do instalador não " +
+            'mexem numa instalação de verdade: desinstale-a antes ou rode com -SemInstalador.')
+    }
+    if (Test-Path -LiteralPath "HKCU:\$AppSettingsKey") {
+        Stop-Build "A chave HKCU\$AppSettingsKey já existe (instalação anterior?). Rode com -SemInstalador."
+    }
+    if (Test-Path -LiteralPath (Get-StartMenuShortcut)) {
+        Stop-Build "O atalho $(Get-StartMenuShortcut) já existe (instalação anterior?). Rode com -SemInstalador."
+    }
+    if (Test-AppRunning) { Stop-Build "Feche o $AppName antes de testar o instalador." }
+}
+
+function Get-FolderSnapshot([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return 'ausente' }
+    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force)
+    $bytes = ($files | Measure-Object Length -Sum).Sum
+    return "$($files.Count) arquivos, $bytes bytes"
+}
+
+function Invoke-SilentInstall([string]$Directory, [string]$Log) {
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
+        "/DIR=$Directory", '/TASKS=addtopath', "/LOG=$Log")
+    return Invoke-Smoke -Exe $InstallerPath -Arguments $arguments -TimeoutSeconds 900 -NoOutput
+}
+
+function Test-Installed([string]$Directory) {
+    foreach ($name in "$AppName.exe", "$CliName.exe", $AppLicenseFile, $NoticesFile,
+        'ffmpeg\ffmpeg.exe', '_internal', 'unins000.exe') {
+        if (-not (Test-Path -LiteralPath (Join-Path $Directory $name))) {
+            Write-Host "    falta $name na pasta instalada"
+            return $false
+        }
+    }
+    $entries = @(Get-AppUninstallEntries)
+    if ($entries.Count -ne 1 -or $entries[0].Where -ne 'HKCU' -or $entries[0].Version -ne $AppVersion) {
+        Write-Host "    entradas em Aplicativos instalados: $($entries | Out-String)"
+        return $false
+    }
+    $count = Get-PathEntryCount (Get-UserPathValue) $Directory
+    if ($count -ne 1) {
+        Write-Host "    a pasta aparece $count vez(es) no PATH do usuário"
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath (Get-StartMenuShortcut))) {
+        Write-Host '    falta o atalho no menu Iniciar'
+        return $false
+    }
+    return $true
+}
+
+function Wait-Uninstalled([string]$Directory, [int]$TimeoutSeconds = 180) {
+    # O desinstalador do Inno se copia para a pasta temporária e termina antes de acabar.
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        if (-not (Test-Path -LiteralPath $Directory) -and @(Get-AppUninstallEntries).Count -eq 0) {
+            return $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Invoke-SilentUninstall([string]$Directory, [string]$Log) {
+    $entry = @(Get-AppUninstallEntries | Where-Object { $_.Where -eq 'HKCU' }) | Select-Object -First 1
+    if ($null -eq $entry) { Stop-Build 'A instalação de teste não aparece em Aplicativos instalados.' }
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Log")
+    $result = Invoke-Smoke -Exe $entry.Uninstaller -Arguments $arguments -TimeoutSeconds 300 -NoOutput
+    if ($result.ExitCode -eq 0 -and -not (Wait-Uninstalled $Directory)) {
+        return [pscustomobject]@{ ExitCode = -1; Output = 'a desinstalação não terminou a tempo' }
+    }
+    return $result
+}
+
+function Remove-TestInstallation([string]$TestRoot, [object]$OriginalPath) {
+    # Limpeza depois de um teste que falhou no meio: desfaz só o que é da pasta de teste.
+    $isTest = { param($entry) $entry.Location -and
+        $entry.Location.StartsWith($TestRoot, [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($entry in @(Get-AppUninstallEntries | Where-Object { & $isTest $_ })) {
+        if (Test-Path -LiteralPath $entry.Uninstaller) {
+            Write-Host "    desinstalando a instalação de teste que sobrou em $($entry.Location)"
+            Invoke-Smoke -Exe $entry.Uninstaller -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') `
+                -TimeoutSeconds 300 -NoOutput | Out-Null
+            Wait-Uninstalled $entry.Location | Out-Null
+        }
+    }
+    foreach ($entry in @(Get-AppUninstallEntries | Where-Object { (& $isTest $_) -and $_.Where -eq 'HKCU' })) {
+        Remove-Item -LiteralPath "HKCU:\$UninstallRoot\$($entry.Key)" -Recurse -Force
+    }
+    $shortcut = Get-StartMenuShortcut
+    if (Test-Path -LiteralPath $shortcut) {
+        $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+        if ($target.StartsWith($TestRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $shortcut -Force
+        }
+    }
+    # A chave não existia antes dos testes (Assert-NoRealInstallation): é do teste.
+    if (Test-Path -LiteralPath "HKCU:\$AppSettingsKey") {
+        Remove-Item -LiteralPath "HKCU:\$AppSettingsKey" -Recurse -Force
+    }
+    if (-not (Test-SameUserPath (Get-UserPathValue) $OriginalPath)) {
+        Write-Host '    restaurando o PATH do usuário'
+        Restore-UserPath $OriginalPath
+    }
+    if (Test-Path -LiteralPath $TestRoot) { Remove-Item -LiteralPath $TestRoot -Recurse -Force }
 }
 
 # --- Vídeo sintético ---------------------------------------------------------------------
@@ -245,13 +510,27 @@ try {
         $script:NoticesFile = Get-PythonValue 'config.THIRD_PARTY_NOTICES_FILENAME'
         $script:AppDir = Join-Path $DistRoot $AppName
         Write-Host "    $AppName $AppVersion"
+        if (-not $SemInstalador) {
+            # Procurado já no início, para não descobrir a falta dele depois do build longo.
+            $script:Iscc = Find-Iscc
+            Write-Host "    ISCC: $Iscc"
+            $script:InstallerAppId = Get-PythonValue 'config.INSTALLER_APP_ID'
+            $script:AppMutex = Get-PythonValue 'config.APP_MUTEX_NAME'
+            $script:DataDir = Get-PythonValue 'config.app_data_dir()'
+            $script:ModelsDir = Get-PythonValue 'config.MODELS_DIR'
+            $script:PreferencesFile = Join-Path $DataDir (Get-PythonValue 'config.PREFERENCES_FILENAME')
+            $script:UninstallKeyName = "{$InstallerAppId}_is1"
+            $script:AppSettingsKey = "Software\$AppName"
+            $script:InstallerBaseName = "$($AppName -replace '\s', '')-$AppVersion-instalador"
+            $script:InstallerPath = Join-Path $InstallerOutputDir "$InstallerBaseName.exe"
+        }
     }
 
     Invoke-Phase 'Licenças de terceiros e limpeza' {
         Invoke-Native 'Verificação das licenças' {
             uv run --no-sync python (Join-Path $Packaging 'licencas.py') verificar
         }
-        foreach ($old in $AppDir, $WorkDir, $SmokeDir) {
+        foreach ($old in $AppDir, $WorkDir, $SmokeDir, $InstallerWorkDir) {
             if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
         }
     }
@@ -361,6 +640,99 @@ try {
         Assert-Smoke "$AppName.exe $AutotestFlag" $result { param($out) $true }
     }
 
+    if (-not $SemInstalador) {
+        Invoke-Phase 'Instalador (Inno Setup)' {
+            $license = Join-Path $InstallerWorkDir 'licenca.txt'
+            New-InstallerLicense $license
+            New-Item -ItemType Directory -Force -Path $InstallerOutputDir | Out-Null
+            # Só o instalador desta versão (e fatias de um DiskSpanning antigo) é substituído.
+            Get-ChildItem -LiteralPath $InstallerOutputDir -Filter "$InstallerBaseName*" -File |
+                Remove-Item -Force
+            Invoke-Iscc $license
+            if (-not (Test-Path -LiteralPath $InstallerPath)) { Stop-Build "O ISCC não gerou $InstallerPath." }
+        }
+
+        Invoke-Phase 'Testes de fumaça do instalador' {
+            Assert-NoRealInstallation
+            $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('separador-instalador-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $installDir = Join-Path $testRoot "Programas\$AppName"
+            $logs = Join-Path $testRoot 'logs'
+            New-Item -ItemType Directory -Force -Path $logs | Out-Null
+            $originalPath = Get-UserPathValue
+            $modelsBefore = Get-FolderSnapshot $ModelsDir
+            $preferencesBefore = Test-Path -LiteralPath $PreferencesFile
+            Write-Host "    pasta de teste: $installDir"
+            try {
+                $result = Invoke-SilentInstall $installDir (Join-Path $logs 'instalacao.log')
+                Assert-Smoke 'instalação silenciosa (por usuário, com o PATH)' $result {
+                    param($out) Test-Installed $installDir
+                }
+
+                $cli = Join-Path $installDir "$CliName.exe"
+                $result = Invoke-Smoke -Exe $cli -Arguments '--version' -TimeoutSeconds 120
+                Assert-Smoke "$CliName.exe --version (instalado)" $result {
+                    param($out) $out -match [regex]::Escape($AppVersion)
+                }
+                Write-Host "      $($result.Output.Trim())"
+
+                # O comando curto, achado pelo PATH que o instalador gravou para o usuário.
+                $userPath = $CleanPath + ';' + (Get-UserPathValue).Value
+                $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+                $result = Invoke-Smoke -Exe $cmd -Arguments @('/d', '/c', "$CliName --version") `
+                    -TimeoutSeconds 120 -PathValue $userPath
+                Assert-Smoke "$CliName --version (pelo PATH do usuário)" $result {
+                    param($out) $out -match [regex]::Escape($AppVersion)
+                }
+
+                $gui = Join-Path $installDir "$AppName.exe"
+                $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput
+                Assert-Smoke "$AppName.exe $AutotestFlag (instalado)" $result { param($out) $true }
+
+                $result = Invoke-SilentInstall $installDir (Join-Path $logs 'reinstalacao.log')
+                Assert-Smoke 'reinstalação por cima (atualização)' $result {
+                    param($out) Test-Installed $installDir
+                }
+
+                $result = Invoke-SilentUninstall $installDir (Join-Path $logs 'desinstalacao.log')
+                Assert-Smoke 'desinstalação silenciosa' $result {
+                    param($out)
+                    $checks = [ordered]@{
+                        'pasta do programa removida' = -not (Test-Path -LiteralPath $installDir)
+                        'PATH do usuário igual ao original' = Test-SameUserPath (Get-UserPathValue) $originalPath
+                        'atalho do menu Iniciar removido' = -not (Test-Path -LiteralPath (Get-StartMenuShortcut))
+                        "HKCU\$AppSettingsKey removida" = -not (Test-Path -LiteralPath "HKCU:\$AppSettingsKey")
+                        'dados do usuário mantidos' = Test-Path -LiteralPath $DataDir
+                        'modelos intactos' = (Get-FolderSnapshot $ModelsDir) -eq $modelsBefore
+                        'preferências intocadas' = (Test-Path -LiteralPath $PreferencesFile) -eq $preferencesBefore
+                    }
+                    foreach ($check in $checks.GetEnumerator()) {
+                        if (-not $check.Value) { Write-Host "    falhou: $($check.Key)" }
+                    }
+                    -not ($checks.Values -contains $false)
+                }
+                Write-Host "      modelos: $modelsBefore (mantidos)"
+            } catch {
+                foreach ($log in Get-ChildItem -LiteralPath $logs -Filter '*.log' -ErrorAction SilentlyContinue) {
+                    Write-Host "    --- fim de $($log.Name):"
+                    Get-Content -LiteralPath $log.FullName -Tail 15 | ForEach-Object { Write-Host "      $_" }
+                }
+                throw
+            } finally {
+                Remove-TestInstallation $testRoot $originalPath
+            }
+
+            $leftovers = @(Get-AppUninstallEntries)
+            $clean = ($leftovers.Count -eq 0) -and -not (Test-Path -LiteralPath $testRoot) -and
+                (Test-SameUserPath (Get-UserPathValue) $originalPath)
+            if (-not $clean) {
+                $leftovers | Format-Table | Out-String | Write-Host
+                Stop-Build 'Os testes do instalador deixaram restos (Aplicativos instalados, PATH ou pasta temporária).'
+            }
+            $SmokeResults.Add([pscustomobject]@{ Teste = 'nada do teste ficou em Aplicativos instalados, no PATH nem na pasta temporária'; Resultado = 'ok' })
+            Write-Host '    ok: nada do teste ficou em Aplicativos instalados, no PATH nem na pasta temporária' -ForegroundColor Green
+        }
+    }
+
     Write-Step 'Resumo'
     $total = Get-FolderSize $AppDir
     $internal = Join-Path $AppDir '_internal'
@@ -373,6 +745,12 @@ try {
     Write-Host "Tamanho total: $(Format-Size $total)"
     Write-Host 'Maiores componentes:'
     $largest | ForEach-Object { Write-Host ('  {0,10}  {1}' -f (Format-Size $_.Bytes), $_.Componente) }
+    if ($SemInstalador) {
+        Write-Host 'Instalador: não gerado (-SemInstalador).'
+    } else {
+        Write-Host "Instalador: $InstallerPath"
+        Write-Host "Tamanho do instalador: $(Format-Size (Get-FolderSize $InstallerPath))"
+    }
     Write-Host 'Tempo por etapa (s):'
     $Timings | ForEach-Object { Write-Host ('  {0,6}  {1}' -f $_.Segundos, $_.Etapa) }
     Write-Host "Tempo total: $([math]::Round($BuildClock.Elapsed.TotalMinutes, 1)) min"

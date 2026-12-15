@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 from separador import config
+from separador.gui.app_mutex import close_app_mutex, create_app_mutex
 from separador.gui.autotest import Autotest, missing_resources
 from separador.gui.controller import Controller
 from separador.gui.main_window import MainWindow
@@ -122,6 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_path = setup_logging()
     ensure_std_streams()
     set_app_user_model_id()
+    mutex = create_app_mutex()  # aberto até o fim: o instalador vê que o app está aberto
     app = QApplication([arg for arg in args if arg != config.GUI_AUTOTEST_FLAG])
     translated = setup_application(app)
     controller = Controller()
@@ -138,4 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     window.show_window()
     controller.check_hardware()
     logger.info("Interface gráfica aberta%s.", " (autoteste)" if autotest else "")
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        close_app_mutex(mutex)
