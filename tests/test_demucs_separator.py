@@ -10,6 +10,7 @@ import numpy.typing as npt
 import pytest
 import soundfile as sf
 import torch
+from huggingface_hub import constants
 
 from separador import config
 from separador.cancellation import CancelToken
@@ -27,7 +28,7 @@ from separador.errors import (
     ProcessingCancelled,
     SeparationError,
 )
-from separador.models import Device, ModelDownload
+from separador.models import Device
 from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
 
 Audio = npt.NDArray[np.float32]
@@ -496,61 +497,6 @@ def test_release_discards_model_and_next_call_reloads(
 # --- Download do modelo na primeira vez -------------------------------------------------
 
 
-def test_bag_signatures() -> None:
-    assert demucs.bag_signatures("models: ['955717e8']\n") == ["955717e8"]
-    assert demucs.bag_signatures("models: [a1, b2]\nweights: [[1, 1], [1, 1]]\n") == ["a1", "b2"]
-    assert demucs.bag_signatures("- lista\n") == []
-    assert demucs.bag_signatures("models: nada\n") == []
-
-
-def test_model_cache_check_follows_the_hub_files(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    use_temporary_models_dir(monkeypatch, tmp_path)
-    repo = "adefossez/HTDemucs"
-    assert not demucs.is_demucs_model_cached("htdemucs")
-    add_to_hub_cache(repo, {"htdemucs.yaml": "models: ['955717e8']\n"})
-    assert not demucs.is_demucs_model_cached("htdemucs")  # só a definição, sem os pesos
-    add_to_hub_cache(repo, {"955717e8.safetensors": "pesos"})
-    assert demucs.is_demucs_model_cached("htdemucs")
-
-
-def test_model_cache_check_requires_every_model_of_the_bag(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    use_temporary_models_dir(monkeypatch, tmp_path)
-    add_to_hub_cache(
-        "adefossez/HTDemucs-ft",
-        {"htdemucs_ft.yaml": "models: [a1, b2]\n", "a1.safetensors": "pesos"},
-    )
-    assert not demucs.is_demucs_model_cached("htdemucs_ft")
-
-
-def test_pending_download_when_the_model_is_not_on_disk() -> None:
-    engine = DemucsSeparator(model_loader=Loader(), is_model_cached=lambda: False)
-    assert engine.pending_download() == ModelDownload("Demucs htdemucs", 84)
-
-
-def test_no_pending_download_when_cached_or_loaded(tmp_path: Path) -> None:
-    assert (
-        DemucsSeparator(model_loader=Loader(), is_model_cached=lambda: True).pending_download()
-        is None
-    )
-    engine = DemucsSeparator(
-        model_loader=Loader(), chunk_seconds=3.0, overlap_seconds=0.5, is_model_cached=lambda: False
-    )
-    audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
-    engine.separate(audio_path, tmp_path, Device.CPU, ignore_progress, CancelToken())
-    assert engine.pending_download() is None
-
-
-def test_failed_cache_check_never_blocks_the_step() -> None:
-    def broken() -> bool:
-        raise OSError("cache ilegível")
-
-    assert DemucsSeparator(model_loader=Loader(), is_model_cached=broken).pending_download() is None
-
-
 def test_offline_first_download_is_a_clear_error(tmp_path: Path) -> None:
     offline = urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
     audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
@@ -563,3 +509,23 @@ def test_offline_first_download_is_a_clear_error(tmp_path: Path) -> None:
         "Conecte-se à internet uma vez para concluir a instalação."
     )
     assert not (tmp_path / config.OUTPUT_VOICE).exists()
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_model_on_disk_is_loaded_without_asking_the_hub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_disk: bool
+) -> None:
+    use_temporary_models_dir(monkeypatch, tmp_path)
+    if on_disk:
+        add_to_hub_cache(config.DEMUCS_REPO, dict.fromkeys(config.DEMUCS_FILES, "x"))
+    offline: list[bool] = []
+
+    def fake_get_model(name: str) -> object:
+        offline.append(constants.HF_HUB_OFFLINE)
+        raise RuntimeError("basta saber como foi chamado")
+
+    monkeypatch.setattr("demucs.pretrained.get_model", fake_get_model)
+    with pytest.raises(RuntimeError, match="basta"):
+        demucs.load_demucs_model()
+    assert offline == [on_disk]
+    assert not constants.HF_HUB_OFFLINE  # volta ao normal, mesmo com erro

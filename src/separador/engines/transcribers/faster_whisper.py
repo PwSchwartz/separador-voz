@@ -21,16 +21,16 @@ from separador.cancellation import CancelToken
 from separador.cuda_libs import preload_cuda12_libraries
 from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
 from separador.engines.model_cache import (
-    huggingface_cache_dir,
+    are_cached,
     is_connection_error,
     offline_error,
     use_models_dir,
 )
+from separador.engines.model_catalog import whisper_display_name, whisper_repo
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranscriptionError
 from separador.models import (
     Device,
     FractionCallback,
-    ModelDownload,
     Precision,
     Segment,
     Transcript,
@@ -91,7 +91,6 @@ class WhisperModelLike(Protocol):
 # Fábrica: (nome do modelo, dispositivo, compute_type) → modelo carregado.
 ModelFactory = Callable[[str, Device, str], WhisperModelLike]
 # Consulta ao cache: nome do modelo → True se ele já foi baixado.
-CacheCheck = Callable[[str], bool]
 
 
 # --- Funções puras -----------------------------------------------------------------
@@ -208,28 +207,10 @@ def load_whisper_model(model_name: str, device: Device, compute_type: str) -> Wh
         device=str(device),
         compute_type=compute_type,
         cpu_threads=config.WHISPER_CPU_THREADS,
+        # Com o modelo no disco, não consulta a internet (que demora muito sem conexão).
+        local_files_only=are_cached(whisper_repo(model_name), config.WHISPER_REQUIRED_FILES),
     )
     return model
-
-
-def is_whisper_model_cached(model_name: str) -> bool:
-    """True se o modelo já foi baixado para MODELS_DIR (consulta só o disco)."""
-    from faster_whisper.utils import download_model
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    try:
-        folder = download_model(
-            model_name, local_files_only=True, cache_dir=str(huggingface_cache_dir())
-        )
-    except LocalEntryNotFoundError:
-        return False
-    # Um download interrompido pode deixar a pasta sem os pesos.
-    return (Path(folder) / config.WHISPER_WEIGHTS_FILENAME).is_file()
-
-
-def whisper_display_name(model_name: str) -> str:
-    """Nome do modelo mostrado ao usuário."""
-    return f"Whisper {model_name}"
 
 
 def _cuda_device_count() -> int:
@@ -250,10 +231,8 @@ class FasterWhisperTranscriber:
     def __init__(
         self,
         model_factory: ModelFactory = load_whisper_model,
-        is_model_cached: CacheCheck = is_whisper_model_cached,
     ) -> None:
         self._model_factory = model_factory
-        self._is_model_cached = is_model_cached
         self._models: dict[tuple[str, Device], WhisperModelLike] = {}
         self.last_device: Device | None = None
         self.last_fallback_reason: str | None = None
@@ -340,22 +319,6 @@ class FasterWhisperTranscriber:
         return Transcript(
             language=language or info.language,
             segments=tuple(s for s in segments if s is not None),
-        )
-
-    def pending_download(self, precision: Precision) -> ModelDownload | None:
-        """O modelo da precisão a baixar antes da transcrição, ou None se já estiver no disco."""
-        model_name = config.WHISPER_MODELS[precision]
-        if any(name == model_name for name, _ in self._models):
-            return None
-        try:
-            cached = self._is_model_cached(model_name)
-        except Exception as exc:  # a consulta só decide um aviso; nunca interrompe a etapa
-            logger.warning("Não foi possível consultar o cache do modelo %s: %s", model_name, exc)
-            return None
-        if cached:
-            return None
-        return ModelDownload(
-            whisper_display_name(model_name), config.WHISPER_DOWNLOAD_MB[precision]
         )
 
     def release(self) -> None:

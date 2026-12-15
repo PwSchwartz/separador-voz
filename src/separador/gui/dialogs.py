@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
 
 from separador import config
 from separador.errors import SeparadorError
+from separador.gui.models_dialog import ModelsDialog
+from separador.model_manager import ModelManager
 
 
 def video_file_filter() -> str:
@@ -173,6 +175,29 @@ class Dialogs:
             QMessageBox.StandardButton.No,
         )
         return answer is QMessageBox.StandardButton.Yes
+
+    def show_models(self, parent: QWidget, manager: ModelManager, log_path: Path | None) -> None:
+        """Lista os modelos de IA, com download e exclusão."""
+
+        def show_error(dialog: QWidget, error: SeparadorError) -> None:
+            self.show_error(dialog, error, log_path)
+
+        ModelsDialog(manager, self, show_error, parent).exec()
+
+    def confirm_delete_models(self, parent: QWidget, size: str) -> bool:
+        """Pergunta se deve apagar todos os modelos baixados."""
+        box = QMessageBox(parent)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Apagar modelos baixados")
+        box.setText(
+            f"Apagar todos os modelos ({size})? Eles serão baixados de novo da internet "
+            "quando forem necessários."
+        )
+        delete = box.addButton("Apagar", QMessageBox.ButtonRole.DestructiveRole)
+        keep = box.addButton("Manter", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep)
+        box.exec()
+        return box.clickedButton() is delete
 
     def show_about(self, parent: QWidget, notices: Path | None) -> None:
         AboutDialog(notices, self.open_file, parent).exec()

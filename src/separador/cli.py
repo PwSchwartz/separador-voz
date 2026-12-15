@@ -32,10 +32,19 @@ from rich.text import Text
 from separador import config
 from separador.cancellation import CancelToken
 from separador.errors import InvalidDataError, ProcessingCancelled, SeparadorError
+from separador.formatting import format_bytes
 from separador.hardware import choose_device, detect_hardware
 from separador.logging_setup import configure_logging
+from separador.model_manager import (
+    ModelManager,
+    ModelsOverview,
+    model_usage,
+    status_text,
+)
 from separador.models import (
+    AiModel,
     Device,
+    DownloadProgress,
     HardwareInfo,
     JobConfig,
     JobResult,
@@ -52,6 +61,7 @@ from separador.pipeline import (
     PipelineRunner,
     inspect_media,
 )
+from separador.steps.download_models import download_message
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +84,8 @@ use_utf8_output()
 
 # Fábrica do pipeline; os testes trocam por uma que devolve um pipeline falso.
 pipeline_factory: Callable[[], PipelineRunner] = Pipeline
+# O mesmo para os modelos baixados (`separador modelos`).
+model_manager_factory: Callable[[], ModelManager] = ModelManager
 
 
 class PrecisionOption(StrEnum):
@@ -105,6 +117,9 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     context_settings={"help_option_names": ["-h", "--help", "--ajuda"]},
 )
+
+models_app = typer.Typer(help="Lista os modelos de IA baixados ou baixa os que faltam.")
+app.add_typer(models_app, name="modelos")
 
 
 class ForcedExitRequestError(Exception):
@@ -284,6 +299,49 @@ def hardware() -> None:
     console.print(decisions_table(info))
 
 
+@models_app.callback(invoke_without_command=True)
+def models(context: typer.Context) -> None:
+    """Mostra quais modelos de IA estão baixados e o espaço que ocupam."""
+    if context.invoked_subcommand is not None:
+        return
+    console = Console()
+    setup_logging(console, details=False)
+    show_models(console, model_manager_factory().overview())
+
+
+@models_app.command("baixar")
+def download_models(
+    precision: Annotated[
+        PrecisionOption,
+        typer.Option("--precisao", case_sensitive=False, help="Precisão que vai ser usada."),
+    ] = PrecisionOption.BALANCED,
+    details: Annotated[
+        bool,
+        typer.Option("--detalhes", help="Mostrar o log no console e o detalhe técnico dos erros."),
+    ] = False,
+) -> None:
+    """Baixa já os modelos de uma precisão, para processar depois sem internet."""
+    console = Console()
+    log_path = setup_logging(console, details)
+    manager = model_manager_factory()
+    cancel = CancelToken()
+    try:
+        downloaded = run_download(manager, Precision[precision.name], cancel, console)
+    except ForcedExitRequestError:
+        raise typer.Exit(config.EXIT_CANCELLED) from None
+    except SeparadorError as error:
+        if isinstance(error, ProcessingCancelled) or cancel.is_cancelled:
+            console.print(
+                Text("Cancelado. O download continua de onde parou na próxima vez.", "yellow")
+            )
+            raise typer.Exit(config.EXIT_CANCELLED) from error
+        show_error(console, error, details, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    if not downloaded:
+        console.print("Os modelos desta precisão já estavam baixados.")
+    show_models(console, manager.overview())
+
+
 # --- Processamento ---------------------------------------------------------------------
 
 
@@ -351,6 +409,24 @@ def process_video(pipeline: PipelineRunner, job: JobConfig, console: Console) ->
     return VideoOutcome(job.input_path, result=result)
 
 
+def run_download(
+    manager: ModelManager, precision: Precision, cancel: CancelToken, console: Console
+) -> tuple[AiModel, ...]:
+    """Baixa com barra de progresso; Ctrl+C cancela e guarda o que já chegou."""
+    with progress_bar(console) as progress:
+        task = progress.add_task("Verificando os modelos…", total=1.0)
+
+        def on_progress(event: DownloadProgress) -> None:
+            progress.update(task, completed=event.fraction, description=download_message(event))
+
+        return run_interruptible(
+            lambda: manager.download(precision, on_progress, cancel),
+            cancel,
+            console,
+            "Cancelando o download… (Ctrl+C de novo para sair já).",
+        )
+
+
 def progress_bar(console: Console) -> Progress:
     """Barra com o progresso geral, a porcentagem, o tempo decorrido e a mensagem da etapa."""
     return Progress(
@@ -363,7 +439,17 @@ def progress_bar(console: Console) -> Progress:
     )
 
 
-def run_interruptible(action: Callable[[], T], cancel: CancelToken, console: Console) -> T:
+CANCELLING_MESSAGE = (
+    "Cancelando… aguardando a limpeza dos arquivos temporários (Ctrl+C de novo para sair já)."
+)
+
+
+def run_interruptible(
+    action: Callable[[], T],
+    cancel: CancelToken,
+    console: Console,
+    cancelling: str = CANCELLING_MESSAGE,
+) -> T:
     """Executa `action` numa thread; Ctrl+C aciona `cancel` e espera ela terminar.
 
     Um segundo Ctrl+C lança ForcedExitRequestError (a thread é daemon e morre com o processo).
@@ -383,13 +469,7 @@ def run_interruptible(action: Callable[[], T], cancel: CancelToken, console: Con
         wait_for(worker)
     except KeyboardInterrupt:
         cancel.cancel()
-        console.print(
-            Text(
-                "Cancelando… aguardando a limpeza dos arquivos temporários "
-                "(Ctrl+C de novo para sair já).",
-                "yellow",
-            )
-        )
+        console.print(Text(cancelling, "yellow"))
         try:
             wait_for(worker)
         except KeyboardInterrupt:
@@ -526,6 +606,21 @@ def decisions_table(info: HardwareInfo) -> Table:
             decision.reason,
         )
     return table
+
+
+def show_models(console: Console, overview: ModelsOverview) -> None:
+    """Situação de cada modelo, o espaço total e a pasta."""
+    table = Table(title="Modelos de IA")
+    for header in ("Modelo", "Uso", "Situação"):
+        table.add_column(header)
+    for status in overview.statuses:
+        style = "green" if status.installed else "dim"
+        table.add_row(
+            status.model.name, model_usage(status.model), Text(status_text(status), style)
+        )
+    console.print(table)
+    console.print(f"Espaço em disco ocupado: {format_bytes(overview.disk_bytes)}")
+    console.print(Text(f"Pasta: {overview.folder}"))
 
 
 def format_seconds(seconds: float) -> str:

@@ -25,6 +25,7 @@ from separador.errors import (
     SeparadorError,
 )
 from separador.models import (
+    AiModel,
     Cue,
     Device,
     DeviceDecision,
@@ -33,7 +34,6 @@ from separador.models import (
     GpuInfo,
     JobConfig,
     JobResult,
-    ModelDownload,
     OutputSelection,
     Precision,
     ProgressEvent,
@@ -47,7 +47,17 @@ from separador.steps.build_subtitles import run_build_subtitles
 from separador.steps.export import run_export
 from separador.steps.separate import run_separation
 from separador.steps.transcribe import run_transcription
-from tests.fakes import FALLBACK_REASON, FakeSeparator, FakeTranscriber, FakeTranslator
+from tests.fakes import (
+    DEMUCS,
+    FALLBACK_REASON,
+    LARGE,
+    MEDIUM,
+    SMALL,
+    FakeModelStore,
+    FakeSeparator,
+    FakeTranscriber,
+    FakeTranslator,
+)
 
 GPU = GpuInfo(0, "GPU de teste", 8.0, 7.0, "999.0")
 GPU_REASON = "Usando a GPU de teste."
@@ -156,6 +166,7 @@ class Harness:
         steps: Steps | None = None,
         separator: FakeSeparator | None = None,
         transcriber: FakeTranscriber | None = None,
+        missing: Sequence[AiModel] = (),
     ) -> None:
         self.steps = steps or Steps()
         self.separator = separator or FakeSeparator()
@@ -164,9 +175,14 @@ class Harness:
         number = next(_names)
         separators.register(f"fake-sep-{number}", self._make_separator)
         transcribers.register(f"fake-tr-{number}", self._make_transcriber)
-        self.pipeline = Pipeline(
-            f"fake-sep-{number}", f"fake-tr-{number}", steps=self.steps.functions()
+        names = (f"fake-sep-{number}", f"fake-tr-{number}")
+        # Os modelos que faltam são dos motores deste pipeline.
+        self.missing = tuple(
+            dataclasses.replace(model, engine=names[0] if model.precision is None else names[1])
+            for model in missing
         )
+        self.store = FakeModelStore(models=self.missing)
+        self.pipeline = Pipeline(*names, steps=self.steps.functions(), store=self.store)
         self.events: list[ProgressEvent] = []
         self.cancel = CancelToken()
 
@@ -482,63 +498,89 @@ def test_tracker_clamps_fractions_and_never_goes_back() -> None:
     assert overall[1] == overall[0]
 
 
-# --- Download dos modelos na primeira vez ----------------------------------------------
+# --- Download dos modelos que faltam ---------------------------------------------------
 
 
-def test_step_with_a_model_to_download_starts_with_the_download_message(video: Path) -> None:
-    harness = Harness(
-        separator=FakeSeparator(download=ModelDownload("Demucs htdemucs", 84)),
-        transcriber=FakeTranscriber(download=ModelDownload("Whisper medium", 1530)),
-    )
-    harness.run(make_job(video, precision=Precision.BALANCED))
-    first = {step: next(e for e in harness.events if e.step is step) for step in ALL_STEPS}
-    assert first[StepName.SEPARATE].message == (
-        "Baixando o modelo Demucs htdemucs (só na primeira vez, ~84 MB)…"
-    )
-    assert first[StepName.TRANSCRIBE].message == (
-        "Baixando o modelo Whisper medium (só na primeira vez, ~1,5 GB)…"
-    )
-    assert first[StepName.SEPARATE].fraction == 0.0
-    assert harness.transcriber.download_precisions == [Precision.BALANCED]
-    # Com o modelo pronto, o progresso da etapa volta à mensagem de sempre.
-    after = [e.message for e in harness.events if e.step is StepName.SEPARATE][1:]
-    assert after and set(after) == {"Separando a voz…"}
+def downloads(events: list[ProgressEvent]) -> list[ProgressEvent]:
+    return [event for event in events if event.step is StepName.DOWNLOAD_MODELS]
+
+
+def test_missing_models_are_downloaded_before_the_extraction(video: Path) -> None:
+    harness = Harness(missing=[DEMUCS, SMALL, MEDIUM, LARGE])
+    result = harness.run(make_job(video, precision=Precision.BALANCED))
+    assert [model.name for model in harness.store.downloads] == [DEMUCS.name, MEDIUM.name]
+    steps = [step for step, _ in itertools.groupby(event.step for event in harness.events)]
+    assert steps == [StepName.DOWNLOAD_MODELS, *ALL_STEPS]
+    assert list(result.step_seconds) == [StepName.DOWNLOAD_MODELS, *ALL_STEPS]
     assert_overall_monotonic(harness.events)
+    messages = [event.message for event in downloads(harness.events)]
+    assert "Baixando o modelo Demucs htdemucs: 50% (42 MB de 84 MB)" in messages
+    assert "Baixando o modelo Whisper medium: 50% (765 MB de 1,5 GB)" in messages
 
 
-def test_models_already_on_disk_skip_the_download_message(video: Path) -> None:
-    harness = Harness()
+def test_download_step_exists_only_when_something_is_missing(video: Path) -> None:
+    harness = Harness(missing=[DEMUCS])
     harness.run(make_job(video))
-    assert not [e for e in harness.events if e.message.startswith("Baixando")]
-
-
-def test_download_message_appears_only_the_first_time(video: Path) -> None:
-    harness = Harness(separator=FakeSeparator(download=ModelDownload("Demucs htdemucs", 84)))
-    harness.run(make_job(video))
+    assert downloads(harness.events)
     harness.events.clear()
-    harness.run(make_job(video))
-    assert not [e for e in harness.events if e.message.startswith("Baixando")]
+    result = harness.run(make_job(video))  # agora já está no disco
+    assert not downloads(harness.events)
+    assert StepName.DOWNLOAD_MODELS not in result.step_seconds
+    assert harness.store.connection_checks == 1  # sem download, nem consulta a internet
 
 
-def test_steps_without_a_model_never_ask_for_downloads(video: Path) -> None:
-    harness = Harness(transcriber=FakeTranscriber(download=ModelDownload("Whisper small", 484)))
+def test_without_subtitles_the_transcription_model_is_not_needed(video: Path) -> None:
+    harness = Harness(missing=[DEMUCS, MEDIUM])
     harness.run(make_job(video, outputs=OutputSelection(True, True, False)))
-    assert harness.transcriber.download_precisions == []
+    assert [model.name for model in harness.store.downloads] == [DEMUCS.name]
 
 
-@pytest.mark.parametrize(
-    ("size_mb", "text"),
-    [
-        (84, "84 MB"),
-        (484, "484 MB"),
-        (999, "999 MB"),
-        (1000, "1,0 GB"),
-        (1530, "1,5 GB"),
-        (3090, "3,1 GB"),
-    ],
-)
-def test_format_size_mb(size_mb: int, text: str) -> None:
-    assert pipeline.format_size_mb(size_mb) == text
+def test_model_of_another_precision_is_not_downloaded(video: Path) -> None:
+    harness = Harness(missing=[LARGE])
+    harness.run(make_job(video, precision=Precision.FAST))
+    assert harness.store.downloads == []
+    assert not downloads(harness.events)
+
+
+def test_download_weight_is_proportional_to_the_size() -> None:
+    steps = [StepName.DOWNLOAD_MODELS, *ALL_STEPS]
+    small, large = step_weights(steps, 500), step_weights(steps, 2000)
+    rest = config.STEP_WEIGHTS[StepName.TRANSCRIBE]
+    for weights, size_gb in ((small, 0.5), (large, 2.0)):
+        assert sum(weights.values()) == pytest.approx(1.0)
+        ratio = weights[StepName.DOWNLOAD_MODELS] / weights[StepName.TRANSCRIBE]
+        assert ratio == pytest.approx(config.DOWNLOAD_WEIGHT_PER_GB * size_gb / rest)
+    assert large[StepName.DOWNLOAD_MODELS] == pytest.approx(0.5)
+
+
+def test_offline_stops_before_any_processing(video: Path) -> None:
+    harness = Harness(missing=[DEMUCS])
+    harness.store.offline = True
+    with pytest.raises(ModelDownloadError, match="Sem conexão"):
+        harness.run(make_job(video))
+    assert harness.steps.calls == []
+    assert harness.steps.device_choices == 0
+    assert harness.store.downloads == []
+    assert not folder_of(video).exists()
+    assert not folder_of(video).parent.exists()
+
+
+def test_cancel_in_the_middle_of_the_download_and_resume(video: Path) -> None:
+    harness = Harness(missing=[DEMUCS])
+    harness.store.on_part = harness.cancel.cancel  # cancela depois da primeira parte
+    with pytest.raises(ProcessingCancelled):
+        harness.run(make_job(video))
+    assert harness.steps.calls == []
+    assert not folder_of(video).exists()
+    assert downloads(harness.events)[-1].fraction == pytest.approx(0.25)
+
+    harness.events.clear()
+    harness.store.on_part = lambda: None
+    harness.cancel = CancelToken()
+    harness.run(make_job(video))
+    resumed = downloads(harness.events)[1]  # o primeiro evento só anuncia a etapa
+    assert resumed.message == "Baixando o modelo Demucs htdemucs: 25% (21 MB de 84 MB)"
+    assert harness.steps.calls == ALL_STEPS
 
 
 def test_offline_download_error_reaches_the_caller_unchanged(video: Path) -> None:

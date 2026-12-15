@@ -11,6 +11,7 @@ from typer.testing import CliRunner, Result
 from separador import cli, config
 from separador.cancellation import CancelToken
 from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.model_manager import ModelManager
 from separador.models import (
     AudioTrack,
     Device,
@@ -29,6 +30,7 @@ from separador.models import (
 )
 from separador.pipeline import REPORTED_TO_CALLER
 from separador.preferences import OutputMode, UserPreferences, load_preferences, save_preferences
+from tests.fakes import DEMUCS, LARGE, MEDIUM, SMALL, FakeModelStore
 
 runner = CliRunner()
 
@@ -558,3 +560,69 @@ def test_huggingface_warning_only_with_details(
     assert ("HF_TOKEN" in invoke(*args).output) is details
     log = (tmp_path / "logs" / config.LOG_FILENAME).read_text(encoding="utf-8")
     assert "HF_TOKEN" in log  # no arquivo de log, sempre
+
+
+# --- modelos ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> FakeModelStore:
+    fake = FakeModelStore([DEMUCS, SMALL])
+    monkeypatch.setattr(cli, "model_manager_factory", lambda: ModelManager(fake))
+    return fake
+
+
+def test_models_lists_status_and_disk_usage(store: FakeModelStore) -> None:
+    result = runner.invoke(cli.app, ["modelos"])
+    assert result.exit_code == config.EXIT_OK
+    lines = result.output.splitlines()
+    rows = {name: next(line for line in lines if name in line) for name in ("small", "large-v3")}
+    assert "Baixado (484 MB)" in rows["small"]
+    assert "precisão rápida" in rows["small"]
+    assert "Não baixado (3,1 GB)" in rows["large-v3"]
+    assert "Espaço em disco ocupado: 568 MB" in result.output
+    assert f"Pasta: {config.MODELS_DIR}" in result.output
+    assert store.downloads == []
+
+
+def test_models_download(store: FakeModelStore) -> None:
+    result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "maxima"])
+    assert result.exit_code == config.EXIT_OK
+    assert store.downloads == [LARGE]
+    assert "Baixando o modelo Whisper large-v3: 100% (3,1 GB de 3,1 GB)" in result.output
+    assert "Baixado (3,1 GB)" in result.output
+
+
+def test_models_download_uses_the_default_precision(store: FakeModelStore) -> None:
+    assert runner.invoke(cli.app, ["modelos", "baixar"]).exit_code == config.EXIT_OK
+    assert store.downloads == [MEDIUM]
+
+
+def test_models_already_downloaded(store: FakeModelStore) -> None:
+    result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "rapida"])
+    assert result.exit_code == config.EXIT_OK
+    assert "já estavam baixados" in result.output
+    assert store.connection_checks == 0
+
+
+def test_models_download_offline(store: FakeModelStore) -> None:
+    store.offline = True
+    result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "maxima"])
+    assert result.exit_code == config.EXIT_ERROR
+    assert "Erro: Sem conexão para baixar o modelo Whisper large-v3." in result.output
+
+
+def test_models_download_cancelled(store: FakeModelStore) -> None:
+    def cancelled() -> None:
+        raise ProcessingCancelled("Cancelado.")
+
+    store.on_part = cancelled
+    result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "maxima"])
+    assert result.exit_code == config.EXIT_CANCELLED
+    assert "continua de onde parou" in result.output
+
+
+def test_models_invalid_precision(store: FakeModelStore) -> None:
+    result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "otima"])
+    assert result.exit_code == config.EXIT_USAGE
+    assert store.downloads == []

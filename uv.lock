@@ -1135,7 +1135,7 @@ wheels = [
 
 [[package]]
 name = "separador"
-version = "2.0.1"
+version = "2.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "demucs" },
@@ -1144,7 +1144,6 @@ dependencies = [
     { name = "numpy" },
     { name = "nvidia-cublas-cu12" },
     { name = "pyside6-essentials" },
-    { name = "pyyaml" },
     { name = "soundfile" },
     { name = "torch" },
     { name = "typer" },
@@ -1160,6 +1159,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-qt" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
@@ -1172,7 +1172,6 @@ requires-dist = [
     { name = "numpy", specifier = ">=2" },
     { name = "nvidia-cublas-cu12", specifier = ">=12.9,<12.9.3" },
     { name = "pyside6-essentials", specifier = ">=6.12.1" },
-    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "soundfile", specifier = ">=0.14.0" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32'", specifier = ">=2.15" },
     { name = "torch", marker = "sys_platform == 'linux' or sys_platform == 'win32'", specifier = ">=2.15", index = "https://download.pytorch.org/whl/cu132" },
@@ -1187,6 +1186,7 @@ dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-qt", specifier = ">=4.5.0" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "ruff", specifier = ">=0.17.7" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261206" },
 ]

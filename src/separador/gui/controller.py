@@ -30,8 +30,10 @@ from separador.pipeline import Pipeline, PipelineRunner, inspect_media, planned_
 
 logger = logging.getLogger(__name__)
 
-# Etapas mostradas no cartão de progresso (a tradução entra no passo 3.1).
+# Etapas mostradas no cartão de progresso (a tradução entra no passo 3.1). A de baixar
+# modelos só aparece quando o pipeline avisa que ela está rodando.
 DISPLAYED_STEPS: tuple[StepName, ...] = (
+    StepName.DOWNLOAD_MODELS,
     StepName.EXTRACT_AUDIO,
     StepName.SEPARATE,
     StepName.TRANSCRIBE,

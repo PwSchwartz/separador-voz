@@ -3,6 +3,8 @@
 import logging
 import socket
 import urllib.error
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from separador import config
@@ -66,6 +68,28 @@ def cached_hub_file(repo_id: str, filename: str) -> Path | None:
 
     found = try_to_load_from_cache(repo_id, filename, cache_dir=str(huggingface_cache_dir()))
     return Path(found) if isinstance(found, str) else None
+
+
+def are_cached(repo_id: str, filenames: Sequence[str]) -> bool:
+    """True se todos os arquivos do repositório já estão em MODELS_DIR (consulta só o disco)."""
+    return all(cached_hub_file(repo_id, name) is not None for name in filenames)
+
+
+@contextmanager
+def hub_offline(offline: bool) -> Iterator[None]:
+    """Com `offline`, o huggingface_hub usa só o disco durante o bloco.
+
+    Mesmo com o modelo baixado, ele consulta o servidor a cada arquivo; sem internet,
+    cada consulta pode esperar o prazo inteiro.
+    """
+    from huggingface_hub import constants
+
+    previous = constants.HF_HUB_OFFLINE
+    constants.HF_HUB_OFFLINE = offline or previous
+    try:
+        yield
+    finally:
+        constants.HF_HUB_OFFLINE = previous
 
 
 def is_connection_error(exc: BaseException) -> bool:

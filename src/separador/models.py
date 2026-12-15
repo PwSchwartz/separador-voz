@@ -31,6 +31,7 @@ class Precision(StrEnum):
 class StepName(StrEnum):
     """Etapas do pipeline, na ordem em que são executadas."""
 
+    DOWNLOAD_MODELS = auto()  # só nos trabalhos em que falta algum modelo no disco
     EXTRACT_AUDIO = auto()
     SEPARATE = auto()
     TRANSCRIBE = auto()
@@ -289,19 +290,67 @@ class ExportedFiles:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelDownload:
-    """Modelo de IA que ainda será baixado (só na primeira vez) antes de uma etapa."""
+class AiModel:
+    """Modelo de IA que o aplicativo baixa da internet e guarda no disco.
+
+    `engine` é o nome do motor que o usa (o do registro de motores) e `precision` a
+    precisão a que ele corresponde; None se serve para todas.
+    """
 
     name: str  # nome mostrado ao usuário, por exemplo "Whisper small"
+    engine: str
     size_mb: int  # tamanho aproximado do download
+    precision: Precision | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
-            raise InvalidDataError("Download de modelo: o nome não pode ser vazio.")
+            raise InvalidDataError("Modelo de IA: o nome não pode ser vazio.")
         if self.size_mb <= 0:
             raise InvalidDataError(
-                f"Download de modelo: o tamanho deve ser positivo ({self.size_mb} MB)."
+                f"Modelo de IA: o tamanho deve ser positivo ({self.size_mb} MB)."
             )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelStatus:
+    """Situação de um modelo no disco.
+
+    `disk_bytes` é o espaço ocupado; sem `installed`, é o que sobrou de um download
+    interrompido, que continua dali na próxima vez.
+    """
+
+    model: AiModel
+    installed: bool
+    disk_bytes: int
+
+    def __post_init__(self) -> None:
+        if self.disk_bytes < 0:
+            raise InvalidDataError(
+                f"Modelo de IA: o espaço em disco não pode ser negativo ({self.disk_bytes})."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadProgress:
+    """Andamento do download: bytes do modelo atual e `fraction` de todos os pedidos."""
+
+    model: AiModel
+    received_bytes: int
+    total_bytes: int
+    fraction: float
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.received_bytes <= self.total_bytes or self.total_bytes == 0:
+            raise InvalidDataError(
+                f"Download: {self.received_bytes} de {self.total_bytes} bytes não faz sentido."
+            )
+        if not 0 <= self.fraction <= 1:
+            raise InvalidDataError(f"Download: a fração deve estar entre 0 e 1 ({self.fraction}).")
+
+
+# Bytes já recebidos e total de bytes de um modelo.
+BytesCallback: TypeAlias = Callable[[int, int], None]
+DownloadCallback: TypeAlias = Callable[[DownloadProgress], None]
 
 
 @dataclass(frozen=True, slots=True)

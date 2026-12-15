@@ -50,6 +50,7 @@ from separador.gui.window_state import (
     encode_geometry,
     fit_on_screens,
 )
+from separador.model_manager import ModelManager
 from separador.models import (
     Device,
     JobResult,
@@ -111,12 +112,14 @@ class MainWindow(QMainWindow):
         log_path: Path | None = None,
         parent: QWidget | None = None,
         persist: bool = True,
+        models: ModelManager | None = None,
     ) -> None:
         """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
         self._controller = controller
         self._dialogs = dialogs or Dialogs()
         self._log_path = log_path
+        self._models = models or ModelManager()
         self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
@@ -199,6 +202,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setObjectName("settings")
         menu = QMenu(self.settings_button)
         self.restore_defaults_action = menu.addAction("Restaurar configurações padrão")
+        self.models_action = menu.addAction("Modelos…")
         self.open_logs_action = menu.addAction("Abrir pasta de logs")
         self.open_logs_action.setEnabled(self._log_path is not None)
         menu.addSeparator()
@@ -371,6 +375,7 @@ class MainWindow(QMainWindow):
         self.video_folder_radio.clicked.connect(self._use_video_folder)
         self.fixed_folder_radio.clicked.connect(self._use_fixed_folder)
         self.restore_defaults_action.triggered.connect(self._restore_defaults)
+        self.models_action.triggered.connect(self._show_models)
         self.open_logs_action.triggered.connect(self._open_logs)
         self.about_action.triggered.connect(self._show_about)
         self.process_button.clicked.connect(self._process)
@@ -483,6 +488,7 @@ class MainWindow(QMainWindow):
         ):  # fmt: skip
             widget.setEnabled(enabled)
         self.restore_defaults_action.setEnabled(enabled)
+        self.models_action.setEnabled(enabled)  # o trabalho está usando os modelos
         if enabled:
             self._refresh_track_combo_enabled()
 
@@ -717,6 +723,9 @@ class MainWindow(QMainWindow):
     def _show_about(self) -> None:
         notices = config.third_party_notices_path()
         self._dialogs.show_about(self, notices if notices.is_file() else None)
+
+    def _show_models(self) -> None:
+        self._dialogs.show_models(self, self._models, self._log_path)
 
     def _open_logs(self) -> None:
         if self._log_path is not None:

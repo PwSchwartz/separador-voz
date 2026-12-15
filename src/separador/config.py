@@ -10,7 +10,7 @@ from separador.models import Device, Precision, StepName
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "2.0.1"
+APP_VERSION: Final[str] = "2.1.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -58,13 +58,38 @@ WHISPER_MODELS: Final[dict[Precision, str]] = {
     Precision.BALANCED: "medium",
     Precision.MAX: "large-v3",
 }
-# Tamanho aproximado do download de cada modelo, em MB (avisado só na primeira vez).
+# Tamanho aproximado do download de cada modelo, em MB (o exato só o servidor informa).
 DEMUCS_DOWNLOAD_MB: Final[int] = 84
 WHISPER_DOWNLOAD_MB: Final[dict[Precision, int]] = {
     Precision.FAST: 484,
     Precision.BALANCED: 1530,
     Precision.MAX: 3090,
 }
+# Repositórios no Hugging Face Hub e arquivos que os motores usam de cada um (conferidos
+# com os pacotes demucs e faster-whisper em tests/test_model_catalog.py).
+DEMUCS_REPO: Final[str] = "adefossez/HTDemucs"
+DEMUCS_FILES: Final[tuple[str, ...]] = ("htdemucs.yaml", "955717e8.safetensors")
+WHISPER_REPO_PREFIX: Final[str] = "Systran/faster-whisper-"  # + nome em WHISPER_MODELS
+WHISPER_FILE_PATTERNS: Final[tuple[str, ...]] = (
+    "config.json",
+    "preprocessor_config.json",
+    "model.bin",
+    "tokenizer.json",
+    "vocabulary.*",
+)
+# Sem estes o modelo não está completo (os demais variam de um modelo para outro).
+WHISPER_REQUIRED_FILES: Final[tuple[str, ...]] = ("config.json", "tokenizer.json", "model.bin")
+# Verificação de conexão antes de baixar: passado este prazo, vale como "sem internet".
+MODEL_CONNECTION_TIMEOUT_SECONDS: Final[float] = 5.0
+# Consulta da lista de arquivos do modelo, já com a conexão verificada.
+MODEL_LISTING_TIMEOUT_SECONDS: Final[float] = 15.0
+# Bloco de leitura do download: define a frequência do progresso e do cancelamento.
+MODEL_DOWNLOAD_CHUNK_BYTES: Final[int] = 1024 * 1024
+# Tentativas seguidas sem receber nada novo antes de desistir, e a espera entre elas.
+MODEL_DOWNLOAD_ATTEMPTS: Final[int] = 5
+MODEL_DOWNLOAD_RETRY_SECONDS: Final[float] = 2.0
+# Pasta, em MODELS_DIR, dos downloads pela metade (continuam dali na próxima vez).
+PARTIAL_DOWNLOADS_DIRNAME: Final[str] = "parciais"
 MIN_VRAM_GB: Final[dict[Precision, float]] = {
     Precision.FAST: 2.0,
     Precision.BALANCED: 4.0,
@@ -126,6 +151,9 @@ STEP_WEIGHTS: Final[dict[StepName, float]] = {
     StepName.BUILD_SUBTITLES: 0.05,
     StepName.EXPORT: 0.05,
 }
+# Peso do download por GB a baixar, na escala de STEP_WEIGHTS (o resto do trabalho com
+# legenda soma 1): com 2 GB, o download ocupa metade da barra.
+DOWNLOAD_WEIGHT_PER_GB: Final[float] = 0.5
 # Manter a pasta de trabalho (áudio extraído, voz e fundo intermediários) para depuração.
 KEEP_WORK_FILES: Final[bool] = False
 # Liberar cada modelo de IA ao fim da sua etapa (o Demucs sai da GPU antes do Whisper
@@ -224,7 +252,6 @@ SEPARATION_CHUNK_SECONDS: Final[float] = 30.0
 SEPARATION_CHUNK_OVERLAP_SECONDS: Final[float] = 2.0
 
 # Transcrição (faster-whisper)
-WHISPER_WEIGHTS_FILENAME: Final[str] = "model.bin"  # pesos do modelo no CTranslate2
 # Tipo numérico do modelo: float16 aproveita a GPU; int8 é o mais rápido na CPU.
 WHISPER_COMPUTE_TYPES: Final[dict[Device, str]] = {
     Device.CUDA: "float16",

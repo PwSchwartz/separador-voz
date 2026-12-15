@@ -265,3 +265,14 @@ QLabel#stepTitle[state="running"] {
 QLabel#errorMessage {
     font-size: 11pt;
 }
+
+/* Diálogo "Modelos" */
+QLabel#modelName {
+    font-weight: 600;
+}
+QLabel#modelStatus {
+    color: #A5ABB5;
+}
+QLabel#modelStatus[installed="true"] {
+    color: #5CC98B;
+}

@@ -89,7 +89,9 @@ def load_video(window: MainWindow, qtbot: QtBot, path: Path = VIDEO) -> None:
 
 
 def states(window: MainWindow) -> list[StepState]:
-    return [window.step_list.state(step) for step in StepName if step is not StepName.TRANSLATE]
+    """Estados das etapas de sempre (a de baixar modelos está em test_gui_models.py)."""
+    others = (StepName.TRANSLATE, StepName.DOWNLOAD_MODELS)
+    return [window.step_list.state(step) for step in StepName if step not in others]
 
 
 def finish_job(controller: Controller, qtbot: QtBot) -> None:

@@ -24,7 +24,7 @@ from separador.errors import (
     ProcessingCancelled,
     TranscriptionError,
 )
-from separador.models import Device, ModelDownload, Precision
+from separador.models import Device, Precision
 from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
 
 AUDIO = Path("voz.wav")
@@ -505,58 +505,6 @@ def whisper_files(with_weights: bool = True) -> dict[str, str]:
     return files
 
 
-def test_model_cache_check_follows_the_hub_files(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    use_temporary_models_dir(monkeypatch, tmp_path)
-    assert not fw.is_whisper_model_cached("small")
-    add_to_hub_cache("Systran/faster-whisper-small", whisper_files(with_weights=False))
-    assert not fw.is_whisper_model_cached("small")  # download interrompido
-    add_to_hub_cache("Systran/faster-whisper-small", whisper_files())
-    assert fw.is_whisper_model_cached("small")
-    assert not fw.is_whisper_model_cached("medium")
-
-
-@pytest.mark.parametrize(
-    ("precision", "expected"),
-    [
-        (Precision.FAST, ModelDownload("Whisper small", 484)),
-        (Precision.BALANCED, ModelDownload("Whisper medium", 1530)),
-        (Precision.MAX, ModelDownload("Whisper large-v3", 3090)),
-    ],
-)
-def test_pending_download_by_precision(precision: Precision, expected: ModelDownload) -> None:
-    asked: list[str] = []
-
-    def not_cached(model_name: str) -> bool:
-        asked.append(model_name)
-        return False
-
-    engine = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=not_cached)
-    assert engine.pending_download(precision) == expected
-    assert asked == [config.WHISPER_MODELS[precision]]
-
-
-def test_no_pending_download_when_cached_or_loaded() -> None:
-    cached = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=lambda _: True)
-    assert cached.pending_download(Precision.FAST) is None
-    engine = FasterWhisperTranscriber(
-        model_factory=FakeFactory({Device.CPU: FakeModel(sample_segments())}),
-        is_model_cached=lambda _: False,
-    )
-    run(engine, precision=Precision.FAST)
-    assert engine.pending_download(Precision.FAST) is None
-    assert engine.pending_download(Precision.BALANCED) is not None
-
-
-def test_failed_cache_check_never_blocks_the_step() -> None:
-    def broken(model_name: str) -> bool:
-        raise OSError("cache ilegível")
-
-    engine = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=broken)
-    assert engine.pending_download(Precision.FAST) is None
-
-
 @pytest.mark.parametrize("device", [Device.CUDA, Device.CPU])
 def test_offline_first_download_is_a_clear_error_without_cpu_retry(device: Device) -> None:
     offline = LocalEntryNotFoundError("cannot find the requested files in the local cache")
@@ -571,3 +519,21 @@ def test_offline_first_download_is_a_clear_error_without_cpu_retry(device: Devic
     )
     assert [call[1] for call in factory.calls] == [device]  # a CPU não resolveria
     assert engine.last_fallback_reason is None
+
+
+def test_model_on_disk_is_loaded_without_asking_the_hub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    use_temporary_models_dir(monkeypatch, tmp_path)
+    offline: dict[str, bool] = {}
+
+    def fake_model(name: str, *, local_files_only: bool, **options: object) -> FakeModel:
+        offline[name] = local_files_only
+        return FakeModel([])
+
+    monkeypatch.setattr("faster_whisper.WhisperModel", fake_model)
+    add_to_hub_cache("Systran/faster-whisper-small", whisper_files())
+    add_to_hub_cache("Systran/faster-whisper-medium", whisper_files(with_weights=False))
+    for name in ("small", "medium", "large-v3"):
+        fw.load_whisper_model(name, Device.CPU, "int8")
+    assert offline == {"small": True, "medium": False, "large-v3": False}

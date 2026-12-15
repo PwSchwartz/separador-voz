@@ -19,6 +19,7 @@ vídeo ou áudio é enviado para a internet.
 - Cerca de 4,5 GB livres para o programa, mais os modelos de IA: de 0,5 a 3 GB, conforme a
   precisão escolhida.
 - Internet no primeiro uso, para baixar os modelos. Depois disso, o programa funciona sem ela.
+  Para deixar tudo pronto antes, use **Configurações → Modelos…** na janela do programa.
 - GPU NVIDIA opcional, com driver 580 ou mais novo. Sem ela, o programa usa a CPU, o que é
   bem mais lento.
 
@@ -43,8 +44,13 @@ O instalador oferece adicionar o comando `separador` ao PATH:
 ```
 separador processar "minha gravação.mkv"
 separador hardware
+separador modelos
+separador modelos baixar --precisao maxima
 separador --ajuda
 ```
+
+`separador modelos` mostra os modelos de IA baixados e o espaço que ocupam; com `baixar`,
+baixa os de uma precisão. Um download interrompido continua de onde parou.
 
 ## Desenvolvimento
 

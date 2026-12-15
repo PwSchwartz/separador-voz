@@ -44,7 +44,11 @@ class TranscriptionError(SeparadorError):
 
 
 class ModelDownloadError(SeparadorError):
-    """Sem conexão para baixar, na primeira vez, um modelo de IA que ainda não está no disco."""
+    """Falha ao baixar um modelo de IA (em geral, falta de conexão)."""
+
+
+class ModelStorageError(SeparadorError):
+    """Falha ao apagar os modelos de IA guardados no disco."""
 
 
 class SubtitleError(SeparadorError):

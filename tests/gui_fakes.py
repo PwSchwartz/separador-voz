@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QWidget
 from separador.cancellation import CancelToken
 from separador.errors import ProcessingCancelled, SeparadorError
 from separador.gui.dialogs import Dialogs
+from separador.model_manager import ModelManager
 from separador.models import (
     AudioTrack,
     Device,
@@ -143,6 +144,9 @@ class FakeDialogs(Dialogs):
         self.confirmations = 0
         self.opened: list[Path] = []
         self.about_notices: list[Path | None] = []
+        self.models_shown = 0
+        self.confirm_delete = True
+        self.delete_questions: list[str] = []
 
     def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
         self.video_starts.append(start)
@@ -168,6 +172,13 @@ class FakeDialogs(Dialogs):
 
     def show_about(self, parent: QWidget, notices: Path | None) -> None:
         self.about_notices.append(notices)
+
+    def show_models(self, parent: QWidget, manager: ModelManager, log_path: Path | None) -> None:
+        self.models_shown += 1
+
+    def confirm_delete_models(self, parent: QWidget, size: str) -> bool:
+        self.delete_questions.append(size)
+        return self.confirm_delete
 
     def open_file(self, path: Path) -> None:
         self.opened.append(path)

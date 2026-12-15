@@ -12,10 +12,9 @@ Regras comuns a todos os motores:
   dispara essa volta. Depois de cada chamada, `last_device` diz o dispositivo
   efetivamente usado (CPU ou CUDA) e `last_fallback_reason` explica, em
   português, por que a GPU foi abandonada (None se não foi);
-- na primeira vez o motor baixa o modelo da internet. Sem conexão para isso, lança
-  ModelDownloadError (e não a subclasse do método), sem tentar a CPU: o download não
-  depende do dispositivo. `pending_download()` informa, antes da etapa e sem acessar a
-  rede, se esse download ainda vai acontecer; na dúvida devolve None, nunca lança erro;
+- o pipeline baixa antes, pelo ModelStore, os modelos que faltam no disco. Se mesmo assim
+  o motor precisar baixar o seu e não houver conexão, lança ModelDownloadError (e não a
+  subclasse do método), sem tentar a CPU: o download não depende do dispositivo;
 - `release()` descarta o modelo carregado e devolve a memória (inclusive a da
   GPU); a próxima chamada carrega o modelo de novo. Chamar mais de uma vez, ou
   antes de qualquer uso, não tem efeito nem lança erro.
@@ -27,9 +26,11 @@ from typing import Protocol
 
 from separador.cancellation import CancelToken
 from separador.models import (
+    AiModel,
+    BytesCallback,
     Device,
     FractionCallback,
-    ModelDownload,
+    ModelStatus,
     Precision,
     SeparationResult,
     Transcript,
@@ -60,10 +61,6 @@ class Separator(Protocol):
         Lança SeparationError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
-        ...
-
-    def pending_download(self) -> ModelDownload | None:
-        """Modelo que `separate` ainda vai baixar, ou None se ele já estiver no disco."""
         ...
 
     def release(self) -> None:
@@ -99,10 +96,6 @@ class Transcriber(Protocol):
         """
         ...
 
-    def pending_download(self, precision: Precision) -> ModelDownload | None:
-        """Modelo da `precision` que `transcribe` ainda vai baixar; None se já estiver no disco."""
-        ...
-
     def release(self) -> None:
         """Libera o modelo e a memória que ele ocupa (pode ser chamado várias vezes)."""
         ...
@@ -128,4 +121,45 @@ class Translator(Protocol):
         Lança TranslationError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
+        ...
+
+
+class ModelStore(Protocol):
+    """Modelos de IA guardados no disco: o que existe, o que falta e como baixar.
+
+    Consultar (`models`, `status`, `disk_usage`) não acessa a rede nem carrega as
+    bibliotecas de IA.
+    """
+
+    def models(self) -> tuple[AiModel, ...]:
+        """Todos os modelos que o aplicativo pode usar."""
+        ...
+
+    def status(self) -> tuple[ModelStatus, ...]:
+        """Situação de cada modelo no disco, na ordem de `models`."""
+        ...
+
+    def disk_usage(self) -> int:
+        """Bytes ocupados por tudo o que foi baixado, inclusive downloads pela metade."""
+        ...
+
+    def check_connection(self, model: AiModel, cancel: CancelToken) -> None:
+        """Verifica em poucos segundos se dá para baixar `model`.
+
+        Lança ModelDownloadError se não houver conexão e ProcessingCancelled se o
+        cancelamento for pedido.
+        """
+        ...
+
+    def download(self, model: AiModel, on_progress: BytesCallback, cancel: CancelToken) -> None:
+        """Baixa `model`, continuando de onde um download anterior parou.
+
+        O progresso é em bytes (recebidos e total). Interrompido por erro
+        (ModelDownloadError) ou cancelamento (ProcessingCancelled), o que já chegou fica
+        guardado, e o modelo só passa a constar como baixado quando está completo.
+        """
+        ...
+
+    def delete_all(self) -> None:
+        """Apaga todos os modelos do disco; lança ModelStorageError se não conseguir."""
         ...

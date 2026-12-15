@@ -2,10 +2,11 @@
 
 Fluxo de um trabalho (Pipeline.run):
 1. validação, antes de qualquer trabalho pesado;
-2. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
-3. escolha do dispositivo (uma vez), que é o primeiro evento de progresso;
-4. extrair → separar → (se a legenda foi marcada) transcrever → montar → exportar;
-5. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
+2. só se faltar algum modelo de IA no disco: download dele, antes de criar qualquer pasta;
+3. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
+4. escolha do dispositivo (uma vez), avisada no progresso;
+5. extrair → separar → (se a legenda foi marcada) transcrever → montar → exportar;
+6. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
 """
 
 import logging
@@ -17,22 +18,26 @@ from typing import Protocol, TypeVar
 
 from separador import config, workspace
 from separador.cancellation import CancelToken
-from separador.engines.base import Separator, Transcriber
-from separador.engines.defaults import register_default_engines
+from separador.engines.base import ModelStore, Separator, Transcriber
+from separador.engines.defaults import create_model_store, register_default_engines
 from separador.engines.registry import EngineRegistry, separators, transcribers, translators
 from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.formatting import MB_PER_GB
 from separador.hardware import choose_device, detect_hardware
 from separador.media.ffmpeg import probe_media
+from separador.model_manager import missing_models, required_engines
 from separador.models import (
+    AiModel,
     Cue,
     Device,
     DeviceDecision,
+    DownloadCallback,
+    DownloadProgress,
     ExportedFiles,
     FractionCallback,
     JobConfig,
     JobResult,
     MediaInfo,
-    ModelDownload,
     OutputSelection,
     Precision,
     ProgressCallback,
@@ -43,6 +48,7 @@ from separador.models import (
     Transcript,
 )
 from separador.steps.build_subtitles import run_build_subtitles
+from separador.steps.download_models import download_message, run_download_models
 from separador.steps.export import run_export
 from separador.steps.extract_audio import run_extract_audio, validate_input
 from separador.steps.separate import run_separation
@@ -58,6 +64,7 @@ _REPORTED = {REPORTED_TO_CALLER: True}
 T = TypeVar("T")
 
 STEP_MESSAGES: dict[StepName, str] = {
+    StepName.DOWNLOAD_MODELS: "Baixando os modelos de IA…",
     StepName.EXTRACT_AUDIO: "Extraindo o áudio…",
     StepName.SEPARATE: "Separando a voz…",
     StepName.TRANSCRIBE: "Transcrevendo…",
@@ -69,8 +76,6 @@ STEP_LABELS: dict[StepName, str] = {
     StepName.TRANSCRIBE: "Transcrição",
 }
 RETRY_ON_CPU_MESSAGE = "Refazendo na CPU…"
-DOWNLOAD_MESSAGE = "Baixando o modelo {name} (só na primeira vez, ~{size})…"
-MB_PER_GB = 1000
 DONE_MESSAGE = "Concluído."
 UNEXPECTED_ERROR_MESSAGE = "Ocorreu um erro inesperado. Veja o arquivo de log."
 TRANSLATION_UNAVAILABLE_MESSAGE = "A tradução ainda não está disponível nesta versão."
@@ -80,6 +85,7 @@ TRANSLATION_PENDING_WARNING = (
 
 # --- Funções de etapa (injetáveis nos testes) ------------------------------------------
 
+DownloadStep = Callable[[ModelStore, Sequence[AiModel], DownloadCallback, CancelToken], None]
 DeviceChooser = Callable[[Device, Precision], DeviceDecision]
 ExtractStep = Callable[[Path, Path, int | None, FractionCallback, CancelToken], Path]
 SeparateStep = Callable[
@@ -105,6 +111,7 @@ class StepFunctions:
     """Funções que executam cada etapa; os testes trocam por versões falsas."""
 
     choose_device: DeviceChooser = detect_and_choose_device
+    download_models: DownloadStep = run_download_models
     extract_audio: ExtractStep = run_extract_audio
     separate: SeparateStep = run_separation
     transcribe: TranscribeStep = run_transcription
@@ -115,25 +122,37 @@ class StepFunctions:
 # --- Progresso -------------------------------------------------------------------------
 
 
-def planned_steps(outputs: OutputSelection) -> tuple[StepName, ...]:
-    """Etapas que vão rodar. A separação roda sempre: a transcrição usa a voz isolada."""
-    steps = [StepName.EXTRACT_AUDIO, StepName.SEPARATE]
+def planned_steps(outputs: OutputSelection, download: bool = False) -> tuple[StepName, ...]:
+    """Etapas que vão rodar. A separação roda sempre: a transcrição usa a voz isolada.
+
+    `download` diz se falta algum modelo no disco.
+    """
+    steps = [StepName.DOWNLOAD_MODELS] if download else []
+    steps += [StepName.EXTRACT_AUDIO, StepName.SEPARATE]
     if outputs.subtitles:
         steps += [StepName.TRANSCRIBE, StepName.BUILD_SUBTITLES]
     return (*steps, StepName.EXPORT)
 
 
-def step_weights(steps: Sequence[StepName]) -> dict[StepName, float]:
-    """Pesos de STEP_WEIGHTS normalizados para somar 1 entre as etapas que vão rodar."""
-    total = sum(config.STEP_WEIGHTS[step] for step in steps)
-    return {step: config.STEP_WEIGHTS[step] / total for step in steps}
+def step_weights(steps: Sequence[StepName], download_mb: int = 0) -> dict[StepName, float]:
+    """Pesos normalizados para somar 1 entre as etapas que vão rodar.
+
+    Vêm de STEP_WEIGHTS, menos o do download, proporcional ao tamanho a baixar.
+    """
+    weights = config.STEP_WEIGHTS | {
+        StepName.DOWNLOAD_MODELS: config.DOWNLOAD_WEIGHT_PER_GB * download_mb / MB_PER_GB
+    }
+    total = sum(weights[step] for step in steps)
+    return {step: weights[step] / total for step in steps}
 
 
 class ProgressTracker:
     """Converte o progresso de cada etapa no progresso geral, que nunca diminui."""
 
-    def __init__(self, steps: Sequence[StepName], on_progress: ProgressCallback) -> None:
-        self._weights = step_weights(steps)
+    def __init__(
+        self, steps: Sequence[StepName], on_progress: ProgressCallback, download_mb: int = 0
+    ) -> None:
+        self._weights = step_weights(steps, download_mb)
         self._offsets: dict[StepName, float] = {}
         offset = 0.0
         for step in steps:
@@ -225,9 +244,12 @@ class Pipeline:
         separator: str = config.DEFAULT_SEPARATOR,
         transcriber: str = config.DEFAULT_TRANSCRIBER,
         steps: StepFunctions | None = None,
+        store: ModelStore | None = None,
     ) -> None:
         register_default_engines()
         self._engines = _Engines(separator, transcriber)
+        self._engine_names = (separator, transcriber)
+        self._store = store or create_model_store()
         self._steps = steps or StepFunctions()
 
     def run(self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken) -> JobResult:
@@ -256,12 +278,14 @@ class Pipeline:
         self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken, started: float
     ) -> JobResult:
         validate_job(job)
+        missing = self._missing_models(job)
+        run = _JobRun(self._steps, self._engines, job, on_progress, cancel, missing)
+        run.download_models(self._store)
         output_folder = workspace.output_folder_for(job.output_dir, job.input_path)
         created = workspace.prepare_output_folder(output_folder)
         work_dir = workspace.create_work_dir(output_folder)
         succeeded = False
         try:
-            run = _JobRun(self._steps, self._engines, job, on_progress, cancel)
             result = run.execute(output_folder, work_dir, started)
             succeeded = True
             return result
@@ -269,6 +293,11 @@ class Pipeline:
             workspace.cleanup_work_dir(work_dir, keep=job.keep_work_files)
             if created and not succeeded:
                 workspace.remove_if_empty(output_folder)
+
+    def _missing_models(self, job: JobConfig) -> tuple[AiModel, ...]:
+        """Modelos que o trabalho vai usar e ainda não estão no disco."""
+        engines = required_engines(*self._engine_names, subtitles=job.outputs.subtitles)
+        return missing_models(self._store.status(), engines, job.precision)
 
 
 def inspect_media(path: Path) -> MediaInfo:
@@ -294,15 +323,35 @@ class _JobRun:
         job: JobConfig,
         on_progress: ProgressCallback,
         cancel: CancelToken,
+        missing: Sequence[AiModel] = (),
     ) -> None:
         self._steps = steps
         self._engines = engines
         self._job = job
         self._cancel = cancel
-        self._tracker = ProgressTracker(planned_steps(job.outputs), on_progress)
+        self._missing = tuple(missing)
+        self._tracker = ProgressTracker(
+            planned_steps(job.outputs, download=bool(missing)),
+            on_progress,
+            sum(model.size_mb for model in missing),
+        )
         self._seconds: dict[StepName, float] = {}
         self._warnings: list[str] = []
         self._devices: list[Device] = []
+
+    def download_models(self, store: ModelStore) -> None:
+        """Baixa os modelos que faltam; sem nenhum, a etapa nem aparece."""
+        if not self._missing:
+            return
+        step = StepName.DOWNLOAD_MODELS
+
+        def report(progress: DownloadProgress) -> None:
+            self._tracker.report(step, progress.fraction, download_message(progress))
+
+        self._timed(
+            step,
+            lambda _: self._steps.download_models(store, self._missing, report, self._cancel),
+        )
 
     def execute(self, output_folder: Path, work_dir: Path, started: float) -> JobResult:
         job, cancel = self._job, self._cancel
@@ -359,7 +408,6 @@ class _JobRun:
                     engine, audio, work_dir, device, progress, self._cancel
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
-                download=engine.pending_download(),
             )
         finally:
             _release_if_configured(engine)
@@ -382,7 +430,6 @@ class _JobRun:
                     self._cancel,
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
-                download=engine.pending_download(job.precision),
             )
         finally:
             _release_if_configured(engine)
@@ -394,16 +441,10 @@ class _JobRun:
         step: StepName,
         action: Callable[[FractionCallback], T],
         fell_back: Callable[[], bool] | None = None,
-        download: ModelDownload | None = None,
     ) -> T:
-        """Executa a etapa com eventos de início e fim e mede o tempo dela.
-
-        Com `download`, o evento de início avisa que o modelo vai ser baixado; ele vale
-        até o motor informar o primeiro progresso, o que só acontece com o modelo pronto.
-        """
+        """Executa a etapa com eventos de início e fim e mede o tempo dela."""
         self._cancel.raise_if_cancelled()
-        start = STEP_MESSAGES[step] if download is None else download_message(download)
-        self._tracker.report(step, 0.0, start)
+        self._tracker.report(step, 0.0, STEP_MESSAGES[step])
         began = time.perf_counter()
         value = action(self._tracker.callback(step, fell_back))
         self._seconds[step] = time.perf_counter() - began
@@ -421,18 +462,6 @@ class _JobRun:
         if chosen is Device.CPU or Device.CPU in self._devices:
             return Device.CPU
         return Device.CUDA
-
-
-def download_message(download: ModelDownload) -> str:
-    """Aviso mostrado antes da etapa que vai baixar o modelo pela primeira vez."""
-    return DOWNLOAD_MESSAGE.format(name=download.name, size=format_size_mb(download.size_mb))
-
-
-def format_size_mb(size_mb: int) -> str:
-    """Tamanho aproximado em português: "84 MB", "1,5 GB" (1 GB = 1000 MB)."""
-    if size_mb < MB_PER_GB:
-        return f"{size_mb} MB"
-    return f"{size_mb / MB_PER_GB:.1f} GB".replace(".", ",")
 
 
 def _release_if_configured(engine: Separator | Transcriber) -> None:

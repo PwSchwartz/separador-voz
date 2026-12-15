@@ -7,17 +7,19 @@ import pytest
 
 from separador.errors import InvalidDataError, SeparadorError
 from separador.models import (
+    AiModel,
     AudioTrack,
     Cue,
     Device,
     DeviceDecision,
+    DownloadProgress,
     ExportedFiles,
     GpuInfo,
     HardwareInfo,
     JobConfig,
     JobResult,
     MediaInfo,
-    ModelDownload,
+    ModelStatus,
     OutputSelection,
     Precision,
     ProgressEvent,
@@ -40,7 +42,7 @@ def test_enums_are_strings() -> None:
     assert str(Device.CUDA) == "cuda"
     assert str(Precision.BALANCED) == "balanced"
     assert str(StepName.BUILD_SUBTITLES) == "build_subtitles"
-    assert list(StepName)[0] is StepName.EXTRACT_AUDIO
+    assert list(StepName)[:2] == [StepName.DOWNLOAD_MODELS, StepName.EXTRACT_AUDIO]
 
 
 # --- AudioTrack ----------------------------------------------------------------
@@ -313,18 +315,26 @@ def test_exported_files() -> None:
     assert files.subtitle_path == Path("a.srt")
 
 
-# --- ModelDownload -------------------------------------------------------------
-
-
-def test_model_download_valid() -> None:
-    download = ModelDownload("Whisper small", 484)
-    assert (download.name, download.size_mb) == ("Whisper small", 484)
+# --- Modelos de IA e downloads -------------------------------------------------
 
 
 @pytest.mark.parametrize(("name", "size_mb"), [("", 10), ("  ", 10), ("Demucs", 0), ("x", -1)])
-def test_model_download_invalid(name: str, size_mb: int) -> None:
+def test_ai_model_invalid(name: str, size_mb: int) -> None:
     with pytest.raises(InvalidDataError):
-        ModelDownload(name, size_mb)
+        AiModel(name, "demucs", size_mb)
+
+
+def test_model_status_rejects_negative_size() -> None:
+    with pytest.raises(InvalidDataError):
+        ModelStatus(AiModel("Demucs", "demucs", 84), False, -1)
+
+
+@pytest.mark.parametrize(
+    ("received", "total", "fraction"), [(-1, 10, 0.0), (11, 10, 1.0), (0, 0, 0.0), (5, 10, 1.1)]
+)
+def test_download_progress_invalid(received: int, total: int, fraction: float) -> None:
+    with pytest.raises(InvalidDataError):
+        DownloadProgress(AiModel("Demucs", "demucs", 84), received, total, fraction)
 
 
 # --- ProgressEvent -------------------------------------------------------------

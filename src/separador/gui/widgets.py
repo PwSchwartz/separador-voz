@@ -185,7 +185,10 @@ class StepState(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+# Etapas que ficam escondidas enquanto não rodam (as outras aparecem como ignoradas).
+OPTIONAL_STEPS: frozenset[StepName] = frozenset({StepName.DOWNLOAD_MODELS})
 STEP_TITLES: dict[StepName, str] = {
+    StepName.DOWNLOAD_MODELS: "Baixar modelos",
     StepName.EXTRACT_AUDIO: "Extrair o áudio",
     StepName.SEPARATE: "Separar voz e fundo",
     StepName.TRANSCRIBE: "Transcrever a fala",
@@ -209,7 +212,7 @@ STEP_HINTS: dict[StepState, str] = {
 
 
 class StepList(QWidget):
-    """Lista das etapas com ícone de estado."""
+    """Lista das etapas com ícone de estado; as de OPTIONAL_STEPS só aparecem ao rodar."""
 
     def __init__(self, steps: Sequence[StepName], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -244,6 +247,9 @@ class StepList(QWidget):
         self._icons[step].setToolTip(STEP_HINTS[state])
         set_style_property(self._icons[step], "state", state.value)
         set_style_property(self._titles[step], "state", state.value)
+        hidden = step in OPTIONAL_STEPS and state is StepState.SKIPPED
+        self._icons[step].setVisible(not hidden)
+        self._titles[step].setVisible(not hidden)
 
     def reset(self, to_run: Sequence[StepName]) -> None:
         """As etapas que vão rodar ficam aguardando; as outras, ignoradas."""
@@ -254,7 +260,7 @@ class StepList(QWidget):
         """Marca as etapas anteriores como concluídas e a atual como em andamento."""
         reached = False
         for step in self._steps:
-            if self._states[step] is StepState.SKIPPED:
+            if self._states[step] is StepState.SKIPPED and step != current:
                 continue
             if step == current:
                 reached = True

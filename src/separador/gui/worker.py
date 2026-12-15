@@ -22,12 +22,12 @@ def unexpected_error(exc: Exception) -> SeparadorError:
     return SeparadorError(UNEXPECTED_ERROR_MESSAGE, f"{type(exc).__name__}: {exc}")
 
 
-class PipelineWorker(QThread):
-    """Roda um trabalho do Pipeline fora da thread da janela.
+class CancellableWorker(QThread):
+    """Roda fora da thread da janela uma ação com progresso e cancelamento.
 
-    Sinais: `progressed(ProgressEvent)`, `succeeded(JobResult)`,
-    `failed(SeparadorError)` e `cancelled()`. Exatamente um dos três últimos é
-    emitido por trabalho.
+    `action` recebe a função que emite o progresso. Sinais: `progressed(evento)`,
+    `succeeded(valor)`, `failed(SeparadorError)` e `cancelled()`. Exatamente um dos três
+    últimos é emitido.
     """
 
     progressed = Signal(object)
@@ -37,19 +37,17 @@ class PipelineWorker(QThread):
 
     def __init__(
         self,
-        pipeline: PipelineRunner,
-        job: JobConfig,
+        action: Callable[[Callable[[object], None]], object],
         cancel: CancelToken,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
-        self._pipeline = pipeline
-        self._job = job
+        self._action = action
         self._cancel = cancel
 
     def run(self) -> None:
         try:
-            result = self._pipeline.run(self._job, self.progressed.emit, self._cancel)
+            result = self._action(self.progressed.emit)
         except SeparadorError as error:
             # Com o cancelamento pedido, uma falha (como o FFmpeg interrompido) é cancelamento.
             if isinstance(error, ProcessingCancelled) or self._cancel.is_cancelled:
@@ -61,6 +59,19 @@ class PipelineWorker(QThread):
             self.failed.emit(unexpected_error(exc))
         else:
             self.succeeded.emit(result)
+
+
+class PipelineWorker(CancellableWorker):
+    """Roda um trabalho do Pipeline: progresso em ProgressEvent e resultado em JobResult."""
+
+    def __init__(
+        self,
+        pipeline: PipelineRunner,
+        job: JobConfig,
+        cancel: CancelToken,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(lambda emit: pipeline.run(job, emit, cancel), cancel, parent)
 
 
 class BackgroundTask(QThread):
