@@ -61,9 +61,20 @@ SPOKEN_LANGUAGES: Final[dict[str, str]] = {
     "zh": "Chinês",
     "ru": "Russo",
 }
-# Limites dos campos "Máx. de caracteres por linha" e "Linhas por bloco" da interface.
+# Limites dos campos "Máx. de caracteres por linha" e "Linhas por bloco" da interface
+# (também valem para os valores lidos do arquivo de preferências).
 GUI_MAX_CHARS_RANGE: Final[tuple[int, int]] = (10, 80)
 GUI_MAX_LINES_RANGE: Final[tuple[int, int]] = (1, 3)
+
+# Preferências da interface gráfica (a CLI não usa: depende só das opções da linha de comando)
+PREFERENCES_FILENAME: Final[str] = "preferencias.json"  # em app_data_dir()
+PREFERENCES_BACKUP_SUFFIX: Final[str] = ".bak"  # arquivo corrompido vira preferencias.json.bak
+PREFERENCES_ENCODING: Final[str] = "utf-8"
+# Leitura aceita BOM (o arquivo pode ter sido editado no Bloco de Notas).
+PREFERENCES_READ_ENCODING: Final[str] = "utf-8-sig"
+PREFERENCES_SCHEMA_VERSION: Final[int] = 1  # aumente ao mudar o formato (e crie a migração)
+# Espera depois da última mudança na tela antes de gravar (evita gravar a cada clique).
+PREFERENCES_SAVE_DELAY_MS: Final[int] = 500
 
 # Pipeline
 # Motores usados por padrão (nomes do registro em engines/defaults.py).

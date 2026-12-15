@@ -71,8 +71,10 @@ class ErrorDialog(QDialog):
 class Dialogs:
     """Diálogos e ações do sistema usados pela janela."""
 
-    def choose_video(self, parent: QWidget) -> Path | None:
-        name, _ = QFileDialog.getOpenFileName(parent, "Escolher vídeo", "", video_file_filter())
+    def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
+        name, _ = QFileDialog.getOpenFileName(
+            parent, "Escolher vídeo", str(start or ""), video_file_filter()
+        )
         return Path(name) if name else None
 
     def choose_folder(self, parent: QWidget, start: Path | None) -> Path | None:
@@ -95,6 +97,17 @@ class Dialogs:
         box.setDefaultButton(keep)
         box.exec()
         return box.clickedButton() is close
+
+    def confirm_restore_defaults(self, parent: QWidget) -> bool:
+        """Pergunta se deve voltar todas as opções aos valores padrão."""
+        answer = QMessageBox.question(
+            parent,
+            "Restaurar configurações padrão",
+            "Voltar todas as opções aos valores padrão? O vídeo escolhido continua o mesmo.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer is QMessageBox.StandardButton.Yes
 
     def open_folder(self, folder: Path) -> None:
         """Abre a pasta no Explorador de Arquivos (ou no gerenciador do sistema)."""

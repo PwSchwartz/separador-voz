@@ -3,8 +3,8 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QResizeEvent
+from PySide6.QtCore import QElapsedTimer, QSize, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QResizeEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
     QButtonGroup,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QProgressBar,
     QPushButton,
     QRadioButton,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from separador import config
-from separador.errors import SeparadorError
+from separador.errors import PreferencesError, SeparadorError
 from separador.gui.controller import (
     DISPLAYED_STEPS,
     Controller,
@@ -43,12 +44,25 @@ from separador.gui.widgets import (
     set_style_property,
     wrappable_path,
 )
+from separador.gui.window_state import (
+    WindowGeometry,
+    decode_geometry,
+    encode_geometry,
+    fit_on_screens,
+)
 from separador.models import (
     Device,
     JobResult,
     MediaInfo,
+    OutputSelection,
     Precision,
     ProgressEvent,
+)
+from separador.preferences import (
+    OutputMode,
+    UserPreferences,
+    load_preferences,
+    save_preferences,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,6 +96,11 @@ def format_seconds(seconds: float) -> str:
     return f"{minutes} min {rest:02d} s"
 
 
+def existing_dir(path: Path | None) -> Path | None:
+    """A pasta, se ela ainda existir."""
+    return path if path is not None and path.is_dir() else None
+
+
 class MainWindow(QMainWindow):
     """Tela de um vídeo por vez: escolher, configurar, processar e ver o resultado."""
 
@@ -98,9 +117,17 @@ class MainWindow(QMainWindow):
         self._log_path = log_path
         self._video: Path | None = None
         self._media: MediaInfo | None = None
-        self._output_dir: Path | None = None
+        self._fixed_dir: Path | None = None  # lembrada mesmo com "Mesma pasta do vídeo"
+        self._last_open_dir: Path | None = None
+        self._outputs = OutputSelection()  # última seleção válida (para salvar)
+        self._start_maximized = False
+        self._applying = False  # aplicando preferências: mudanças não agendam gravação
         self._result: JobResult | None = None
         self._close_when_idle = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(config.PREFERENCES_SAVE_DELAY_MS)
+        self._save_timer.timeout.connect(self.save_now)
         self._elapsed = QElapsedTimer()
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
@@ -110,7 +137,9 @@ class MainWindow(QMainWindow):
         self.resize(*INITIAL_SIZE)
         self._build()
         self._connect()
-        self._reset_progress()
+        preferences = load_preferences()
+        self.apply_options(preferences)
+        self.restore_geometry(preferences.window_geometry)
 
     # --- Montagem ----------------------------------------------------------------------
 
@@ -148,16 +177,29 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QWidget:
         header = QWidget()
-        layout = QVBoxLayout(header)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(0, 0, 0, 0)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
         title = QLabel(config.APP_NAME)
         title.setObjectName("appTitle")
         subtitle = QLabel(SUBTITLE)
         subtitle.setObjectName("appSubtitle")
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        row.addLayout(titles, 1)
+        row.addWidget(self._build_settings_button(), 0, Qt.AlignmentFlag.AlignTop)
         return header
+
+    def _build_settings_button(self) -> QPushButton:
+        self.settings_button = QPushButton("Configurações")
+        self.settings_button.setObjectName("settings")
+        menu = QMenu(self.settings_button)
+        self.restore_defaults_action = menu.addAction("Restaurar configurações padrão")
+        self.open_logs_action = menu.addAction("Abrir pasta de logs")
+        self.open_logs_action.setEnabled(self._log_path is not None)
+        self.settings_button.setMenu(menu)
+        return self.settings_button
 
     def _build_video_card(self) -> Card:
         card = Card("Vídeo", "1")
@@ -223,13 +265,27 @@ class MainWindow(QMainWindow):
             checks.addWidget(check)
         checks.addStretch()
         card.add(checks)
-        folder_row = QHBoxLayout()
-        self.output_dir_label = secondary_label()
-        self.change_dir_button = QPushButton("Alterar")
-        folder_row.addWidget(self.output_dir_label, 1)
-        folder_row.addWidget(self.change_dir_button)
         card.add(QLabel("Pasta de saída"))
-        card.add(folder_row)
+        self.video_folder_radio = QRadioButton("Mesma pasta do vídeo")
+        self.fixed_folder_radio = QRadioButton("Pasta fixa")
+        self.output_mode_group = QButtonGroup(self)
+        self.output_mode_group.addButton(self.video_folder_radio)
+        self.output_mode_group.addButton(self.fixed_folder_radio)
+        self.video_folder_radio.setChecked(True)
+        self.change_dir_button = QPushButton("Alterar")
+        fixed_row = QHBoxLayout()
+        fixed_row.addWidget(self.fixed_folder_radio)
+        fixed_row.addStretch()
+        fixed_row.addWidget(self.change_dir_button)
+        self.output_dir_label = secondary_label()
+        self.output_warning = QLabel()
+        self.output_warning.setProperty("role", "warning")
+        self.output_warning.setWordWrap(True)
+        self.output_warning.setVisible(False)
+        card.add(self.video_folder_radio)
+        card.add(fixed_row)
+        card.add(self.output_dir_label)
+        card.add(self.output_warning)
         card.add(QLabel("Processar com"))
         devices = QHBoxLayout()
         self.device_group = QButtonGroup(self)
@@ -307,6 +363,10 @@ class MainWindow(QMainWindow):
         self.choose_button.clicked.connect(self._choose_video)
         self.drop_area.file_dropped.connect(self.set_video)
         self.change_dir_button.clicked.connect(self._choose_output_dir)
+        self.video_folder_radio.clicked.connect(self._use_video_folder)
+        self.fixed_folder_radio.clicked.connect(self._use_fixed_folder)
+        self.restore_defaults_action.triggered.connect(self._restore_defaults)
+        self.open_logs_action.triggered.connect(self._open_logs)
         self.process_button.clicked.connect(self._process)
         self.cancel_button.clicked.connect(self._cancel)
         self.open_folder_button.clicked.connect(self._open_folder)
@@ -314,6 +374,7 @@ class MainWindow(QMainWindow):
             check.toggled.connect(self._reset_progress)
         self.precision.changed.connect(self.refresh)
         self.device_group.buttonToggled.connect(self.refresh)
+        self._connect_preference_changes()
         controller = self._controller
         controller.hardware_ready.connect(self.refresh)
         controller.media_ready.connect(self._on_media_ready)
@@ -324,6 +385,18 @@ class MainWindow(QMainWindow):
         controller.failed.connect(self._on_failed)
         controller.cancelled.connect(self._on_cancelled)
         controller.busy_changed.connect(self._on_busy_changed)
+
+    def _connect_preference_changes(self) -> None:
+        """Qualquer opção alterada agenda a gravação das preferências."""
+        for check in (self.voice_check, self.background_check, self.subtitles_check):
+            check.toggled.connect(self._remember_outputs)
+            check.toggled.connect(self.schedule_save)
+        self.language_combo.currentIndexChanged.connect(self.schedule_save)
+        self.precision.changed.connect(self.schedule_save)
+        self.max_chars.valueChanged.connect(self.schedule_save)
+        self.max_lines.valueChanged.connect(self.schedule_save)
+        self.device_group.buttonToggled.connect(self.schedule_save)
+        self.output_mode_group.buttonToggled.connect(self.schedule_save)
 
     # --- Estado da tela ----------------------------------------------------------------
 
@@ -340,9 +413,14 @@ class MainWindow(QMainWindow):
             voice=self.voice_check.isChecked(),
             background=self.background_check.isChecked(),
             subtitles=self.subtitles_check.isChecked(),
-            output_dir=self._output_dir,
+            output_dir=self._fixed_dir if self.output_mode() is OutputMode.FIXED_FOLDER else None,
             device=self.selected_device(),
         )
+
+    def output_mode(self) -> OutputMode:
+        if self.fixed_folder_radio.isChecked():
+            return OutputMode.FIXED_FOLDER
+        return OutputMode.VIDEO_FOLDER
 
     def selected_device(self) -> Device:
         for device, button in self.device_buttons.items():
@@ -374,12 +452,13 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def _refresh_output_dir(self) -> None:
-        if self._output_dir is not None:
-            self.output_dir_label.setText(wrappable_path(self._output_dir))
+        folder = self.current_state().output_dir
+        if folder is not None:
+            self.output_dir_label.setText(wrappable_path(folder))
         elif self._video is not None:
             self.output_dir_label.setText(f"{wrappable_path(self._video.parent)} (pasta do vídeo)")
         else:
-            self.output_dir_label.setText("A pasta do vídeo")
+            self.output_dir_label.setText("A pasta de cada vídeo")
 
     def _refresh_device(self) -> None:
         state = self.current_state()
@@ -394,9 +473,10 @@ class MainWindow(QMainWindow):
             self.drop_area, self.choose_button, self.track_combo, self.language_combo,
             self.precision, self.max_chars, self.max_lines, self.voice_check,
             self.background_check, self.subtitles_check, self.change_dir_button,
-            *self.device_buttons.values(),
+            self.video_folder_radio, self.fixed_folder_radio, *self.device_buttons.values(),
         ):  # fmt: skip
             widget.setEnabled(enabled)
+        self.restore_defaults_action.setEnabled(enabled)
         if enabled:
             self._refresh_track_combo_enabled()
 
@@ -406,8 +486,10 @@ class MainWindow(QMainWindow):
     # --- Vídeo e pasta -----------------------------------------------------------------
 
     def _choose_video(self) -> None:
-        path = self._dialogs.choose_video(self)
+        path = self._dialogs.choose_video(self, existing_dir(self._last_open_dir))
         if path is not None:
+            self._last_open_dir = path.parent
+            self.schedule_save()
             self.set_video(path)
 
     def set_video(self, path: Path) -> None:
@@ -446,12 +528,33 @@ class MainWindow(QMainWindow):
         self._reset_progress()
         self._dialogs.show_error(self, error, self._log_path)
 
-    def _choose_output_dir(self) -> None:
-        start = self._output_dir or (self._video.parent if self._video else None)
+    def _choose_output_dir(self) -> bool:
+        """Escolhe a pasta fixa (e passa a usá-la); False se o usuário desistir."""
+        start = self._fixed_dir or (self._video.parent if self._video else None)
         folder = self._dialogs.choose_folder(self, start)
-        if folder is not None:
-            self._output_dir = folder
-            self.refresh()
+        if folder is None:
+            return False
+        self._fixed_dir = folder
+        self.fixed_folder_radio.setChecked(True)
+        self._show_output_warning("")
+        self.schedule_save()
+        self.refresh()
+        return True
+
+    def _use_video_folder(self) -> None:
+        self._show_output_warning("")
+        self.refresh()
+
+    def _use_fixed_folder(self) -> None:
+        """Usa a pasta fixa lembrada; sem ela (ou se sumiu), pede uma."""
+        self._show_output_warning("")
+        if existing_dir(self._fixed_dir) is None and not self._choose_output_dir():
+            self.video_folder_radio.setChecked(True)
+        self.refresh()
+
+    def _show_output_warning(self, text: str) -> None:
+        self.output_warning.setText(text)
+        self.output_warning.setVisible(bool(text))
 
     # --- Processamento -----------------------------------------------------------------
 
@@ -532,6 +635,106 @@ class MainWindow(QMainWindow):
         if self._result is not None:
             self._dialogs.open_folder(self._result.output_folder)
 
+    # --- Preferências ---------------------------------------------------------------------
+
+    def apply_options(self, prefs: UserPreferences) -> None:
+        """Mostra as opções salvas na tela (sem agendar uma nova gravação)."""
+        self._applying = True
+        try:
+            self.precision.set_value(prefs.precision)
+            self.device_buttons[prefs.device].setChecked(True)
+            language = self.language_combo.findData(prefs.source_language)
+            self.language_combo.setCurrentIndex(0 if prefs.source_language is None else language)
+            self.voice_check.setChecked(prefs.outputs.voice)
+            self.background_check.setChecked(prefs.outputs.background)
+            self.subtitles_check.setChecked(prefs.outputs.subtitles)
+            self.max_chars.setValue(prefs.max_chars_per_line)
+            self.max_lines.setValue(prefs.max_lines)
+            self._outputs = prefs.outputs
+            self._last_open_dir = prefs.last_open_dir
+            self._fixed_dir = prefs.fixed_output_dir
+            self._apply_output_mode(prefs.output_mode)
+        finally:
+            self._applying = False
+        self._reset_progress()
+
+    def _apply_output_mode(self, mode: OutputMode) -> None:
+        """Pasta fixa salva que não existe mais volta para a pasta do vídeo, com aviso."""
+        fixed = self._fixed_dir
+        missing = mode is OutputMode.FIXED_FOLDER and (fixed is None or not fixed.is_dir())
+        use_fixed = mode is OutputMode.FIXED_FOLDER and not missing
+        (self.fixed_folder_radio if use_fixed else self.video_folder_radio).setChecked(True)
+        warning = f"A pasta fixa “{fixed}” não existe mais. Usando a mesma pasta do vídeo."
+        self._show_output_warning(warning if missing else "")
+
+    def current_preferences(self) -> UserPreferences:
+        """Preferências com o que está na tela agora (vídeo e faixa ficam de fora)."""
+        state = self.current_state()
+        return UserPreferences(
+            precision=state.precision,
+            device=state.device,
+            source_language=state.language,
+            outputs=self._outputs,
+            max_chars_per_line=state.max_chars,
+            max_lines=state.max_lines,
+            output_mode=self.output_mode(),
+            fixed_output_dir=self._fixed_dir,
+            last_open_dir=self._last_open_dir,
+            window_geometry=encode_geometry(self.current_geometry()),
+        )
+
+    def _remember_outputs(self) -> None:
+        """Guarda a seleção de saídas, se válida: com nenhuma marcada, salva a última."""
+        state = self.current_state()
+        if state.voice or state.background or state.subtitles:
+            self._outputs = OutputSelection(state.voice, state.background, state.subtitles)
+
+    def schedule_save(self) -> None:
+        """Grava depois de um instante sem mudanças (não a cada clique)."""
+        if not self._applying:
+            self._save_timer.start()
+
+    def save_now(self) -> None:
+        self._save_timer.stop()
+        try:
+            save_preferences(self.current_preferences())
+        except PreferencesError as error:
+            logger.warning("%s", error)
+
+    def _restore_defaults(self) -> None:
+        if self._dialogs.confirm_restore_defaults(self):
+            self.apply_options(UserPreferences())
+            self.save_now()
+
+    def _open_logs(self) -> None:
+        if self._log_path is not None:
+            self._dialogs.open_folder(self._log_path.parent)
+
+    # --- Tamanho e posição ------------------------------------------------------------
+
+    def current_geometry(self) -> WindowGeometry:
+        maximized = self.isMaximized()
+        rect = self.normalGeometry() if maximized else self.geometry()
+        return WindowGeometry(rect, maximized)
+
+    def restore_geometry(self, text: str | None) -> None:
+        """Volta ao tamanho e à posição salvos, ajustados às telas de agora."""
+        geometry = decode_geometry(text)
+        if geometry is None:
+            return
+        screens = [screen.availableGeometry() for screen in QGuiApplication.screens()]
+        primary = QGuiApplication.primaryScreen().availableGeometry()
+        rect = fit_on_screens(geometry.rect, screens, primary, QSize(*MINIMUM_SIZE))
+        self.setGeometry(rect)
+        self._start_maximized = geometry.maximized
+
+    def show_window(self) -> None:
+        """Mostra a janela (maximizada, se estava assim ao fechar)."""
+        if self._start_maximized:
+            self.showMaximized()
+        else:
+            self.show()
+
     # --- Janela ------------------------------------------------------------------------
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - nome definido pelo Qt
@@ -551,4 +754,5 @@ class MainWindow(QMainWindow):
                 self._cancel()
             return
         self._controller.shutdown()
+        self.save_now()
         event.accept()

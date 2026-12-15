@@ -39,6 +39,14 @@ LOG = Path("C:/logs/separador.log")
 TIMEOUT_MS = 10_000
 
 
+@pytest.fixture(autouse=True)
+def app_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Preferências numa pasta temporária: os testes nunca tocam as do usuário."""
+    folder = tmp_path / "dados"
+    monkeypatch.setattr(config, "app_data_dir", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def pipeline() -> FakePipeline:
     return FakePipeline()

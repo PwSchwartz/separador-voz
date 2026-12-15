@@ -135,15 +135,25 @@ class FakeDialogs(Dialogs):
         self.video: Path | None = None
         self.folder: Path | None = None
         self.confirm = True
+        self.confirm_restore = True
+        self.video_starts: list[Path | None] = []
+        self.folder_starts: list[Path | None] = []
+        self.restore_questions = 0
         self.errors: list[tuple[SeparadorError, Path | None]] = []
         self.confirmations = 0
         self.opened: list[Path] = []
 
-    def choose_video(self, parent: QWidget) -> Path | None:
+    def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
+        self.video_starts.append(start)
         return self.video
 
     def choose_folder(self, parent: QWidget, start: Path | None) -> Path | None:
+        self.folder_starts.append(start)
         return self.folder
+
+    def confirm_restore_defaults(self, parent: QWidget) -> bool:
+        self.restore_questions += 1
+        return self.confirm_restore
 
     def show_error(self, parent: QWidget, error: SeparadorError, log_path: Path | None) -> None:
         self.errors.append((error, log_path))

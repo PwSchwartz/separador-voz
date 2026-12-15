@@ -7,6 +7,7 @@
 - Configurações e constantes (incluindo APP_NAME) só em config.py.
 - Erros do projeto herdam de SeparadorError (errors.py), com mensagens em português para o usuário.
 - Use logging (módulo logging), nunca print, fora da CLI.
+- Preferências do usuário (preferences.py, gravadas em preferencias.json) são só da interface gráfica. A CLI NÃO as lê nem grava: depende apenas das opções da linha de comando, para ter comportamento previsível em scripts.
 
 ## Padrões de código
 - Python 3.11, type hints em tudo, mypy strict sem erros.

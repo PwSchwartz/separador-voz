@@ -108,6 +108,35 @@ QPushButton#primary:disabled {
     background: #4A3B25;
     color: #8C7A5E;
 }
+QPushButton#settings {
+    padding: 7px 30px 7px 14px;
+}
+QPushButton#settings::menu-indicator {
+    image: url(@ICONS@/chevron-down.svg);
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 10px;
+    width: 12px;
+    height: 12px;
+}
+
+/* Menu do botão Configurações */
+QMenu {
+    background: #1A1D23;
+    border: 1px solid #2A2E36;
+    border-radius: 8px;
+    padding: 6px;
+}
+QMenu::item {
+    padding: 7px 16px;
+    border-radius: 6px;
+}
+QMenu::item:selected {
+    background: #2A2F38;
+}
+QMenu::item:disabled {
+    color: #5D636D;
+}
 
 /* Botões alternados (precisão) */
 QWidget#segmented QPushButton {

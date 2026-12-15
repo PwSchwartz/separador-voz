@@ -67,7 +67,7 @@ def main() -> int:
     setup_application(app)
     controller = Controller()
     window = MainWindow(controller, log_path=log_path)
-    window.show()
+    window.show_window()
     controller.check_hardware()
     logger.info("Interface gráfica aberta.")
     return app.exec()

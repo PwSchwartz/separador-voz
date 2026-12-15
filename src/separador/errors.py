@@ -59,5 +59,9 @@ class HardwareError(SeparadorError):
     """Hardware insuficiente ou indisponível para a configuração pedida."""
 
 
+class PreferencesError(SeparadorError):
+    """Falha ao gravar as preferências do usuário."""
+
+
 class ProcessingCancelled(SeparadorError):  # noqa: N818 - nome definido pelo roteiro
     """O processamento foi cancelado pelo usuário."""

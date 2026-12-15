@@ -28,6 +28,7 @@ from separador.models import (
     SubtitleRules,
 )
 from separador.pipeline import REPORTED_TO_CALLER
+from separador.preferences import OutputMode, UserPreferences, load_preferences, save_preferences
 
 runner = CliRunner()
 
@@ -155,6 +156,31 @@ def test_defaults_become_job_config(tmp_path: Path, pipeline: FakePipeline) -> N
         subtitle_rules=SubtitleRules(),
         keep_work_files=False,
     )
+
+
+def test_gui_preferences_are_ignored(
+    tmp_path: Path, pipeline: FakePipeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI depende só das opções da linha de comando (previsível para scripts)."""
+    data_dir = tmp_path / "dados"
+    monkeypatch.setattr(config, "app_data_dir", lambda: data_dir)
+    saved = UserPreferences(
+        precision=Precision.MAX,
+        device=Device.CPU,
+        source_language="ja",
+        outputs=OutputSelection(voice=False, background=True, subtitles=False),
+        max_chars_per_line=20,
+        max_lines=1,
+        output_mode=OutputMode.FIXED_FOLDER,
+        fixed_output_dir=tmp_path,
+    )
+    save_preferences(saved)
+    video = tmp_path / "jogo.mkv"
+    result = invoke("processar", video)
+    assert result.exit_code == config.EXIT_OK, result.output
+    [job] = pipeline.jobs
+    assert job == JobConfig(input_path=video.resolve(), output_dir=video.resolve().parent)
+    assert load_preferences() == saved  # nem lidas para valer, nem regravadas
 
 
 def test_every_option_becomes_job_config(tmp_path: Path, pipeline: FakePipeline) -> None:
