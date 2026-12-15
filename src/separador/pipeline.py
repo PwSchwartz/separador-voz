@@ -32,6 +32,7 @@ from separador.models import (
     JobConfig,
     JobResult,
     MediaInfo,
+    ModelDownload,
     OutputSelection,
     Precision,
     ProgressCallback,
@@ -68,6 +69,8 @@ STEP_LABELS: dict[StepName, str] = {
     StepName.TRANSCRIBE: "Transcrição",
 }
 RETRY_ON_CPU_MESSAGE = "Refazendo na CPU…"
+DOWNLOAD_MESSAGE = "Baixando o modelo {name} (só na primeira vez, ~{size})…"
+MB_PER_GB = 1000
 DONE_MESSAGE = "Concluído."
 UNEXPECTED_ERROR_MESSAGE = "Ocorreu um erro inesperado. Veja o arquivo de log."
 TRANSLATION_UNAVAILABLE_MESSAGE = "A tradução ainda não está disponível nesta versão."
@@ -356,6 +359,7 @@ class _JobRun:
                     engine, audio, work_dir, device, progress, self._cancel
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
+                download=engine.pending_download(),
             )
         finally:
             _release_if_configured(engine)
@@ -378,6 +382,7 @@ class _JobRun:
                     self._cancel,
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
+                download=engine.pending_download(job.precision),
             )
         finally:
             _release_if_configured(engine)
@@ -389,10 +394,16 @@ class _JobRun:
         step: StepName,
         action: Callable[[FractionCallback], T],
         fell_back: Callable[[], bool] | None = None,
+        download: ModelDownload | None = None,
     ) -> T:
-        """Executa a etapa com eventos de início e fim e mede o tempo dela."""
+        """Executa a etapa com eventos de início e fim e mede o tempo dela.
+
+        Com `download`, o evento de início avisa que o modelo vai ser baixado; ele vale
+        até o motor informar o primeiro progresso, o que só acontece com o modelo pronto.
+        """
         self._cancel.raise_if_cancelled()
-        self._tracker.report(step, 0.0, STEP_MESSAGES[step])
+        start = STEP_MESSAGES[step] if download is None else download_message(download)
+        self._tracker.report(step, 0.0, start)
         began = time.perf_counter()
         value = action(self._tracker.callback(step, fell_back))
         self._seconds[step] = time.perf_counter() - began
@@ -410,6 +421,18 @@ class _JobRun:
         if chosen is Device.CPU or Device.CPU in self._devices:
             return Device.CPU
         return Device.CUDA
+
+
+def download_message(download: ModelDownload) -> str:
+    """Aviso mostrado antes da etapa que vai baixar o modelo pela primeira vez."""
+    return DOWNLOAD_MESSAGE.format(name=download.name, size=format_size_mb(download.size_mb))
+
+
+def format_size_mb(size_mb: int) -> str:
+    """Tamanho aproximado em português: "84 MB", "1,5 GB" (1 GB = 1000 MB)."""
+    if size_mb < MB_PER_GB:
+        return f"{size_mb} MB"
+    return f"{size_mb / MB_PER_GB:.1f} GB".replace(".", ",")
 
 
 def _release_if_configured(engine: Separator | Transcriber) -> None:

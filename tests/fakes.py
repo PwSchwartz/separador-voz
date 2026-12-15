@@ -9,6 +9,7 @@ from separador.engines.base import Separator, Transcriber, Translator
 from separador.models import (
     Device,
     FractionCallback,
+    ModelDownload,
     Precision,
     Segment,
     SeparationResult,
@@ -25,12 +26,15 @@ class FakeEngine:
 
     Com `fall_back=True`, simula uma falha da GPU no meio da etapa: o progresso
     vai até 0,5, volta a 0 e recomeça na CPU, como faz o faster-whisper real.
+    Com `download`, o modelo ainda não está no disco: `pending_download` o informa até
+    a primeira execução, que simula o download.
     """
 
     name: str = "fake"
 
-    def __init__(self, fall_back: bool = False) -> None:
+    def __init__(self, fall_back: bool = False, download: ModelDownload | None = None) -> None:
         self.fall_back = fall_back
+        self.download = download
         self.last_device: Device | None = None
         self.last_fallback_reason: str | None = None
         self.loaded = False
@@ -44,6 +48,7 @@ class FakeEngine:
     def _run(self, device: Device, on_progress: FractionCallback, cancel: CancelToken) -> None:
         self.calls += 1
         self.loaded = True
+        self.download = None
         self.last_device = Device.CPU if device is Device.AUTO else device
         self.last_fallback_reason = None
         if self.fall_back and self.last_device is Device.CUDA:
@@ -75,9 +80,16 @@ class FakeSeparator(FakeEngine):
         background.write_bytes(b"fundo")
         return SeparationResult(voice_path=voice, background_path=background)
 
+    def pending_download(self) -> ModelDownload | None:
+        return self.download
+
 
 class FakeTranscriber(FakeEngine):
     """Devolve sempre a mesma transcrição curta."""
+
+    def __init__(self, fall_back: bool = False, download: ModelDownload | None = None) -> None:
+        super().__init__(fall_back, download)
+        self.download_precisions: list[Precision] = []
 
     def transcribe(
         self,
@@ -95,6 +107,10 @@ class FakeTranscriber(FakeEngine):
         )
         segment = Segment(text="olá mundo", start=0.0, end=1.2, words=words)
         return Transcript(language=language or "pt", segments=(segment,))
+
+    def pending_download(self, precision: Precision) -> ModelDownload | None:
+        self.download_precisions.append(precision)
+        return self.download
 
 
 class FakeTranslator:

@@ -289,6 +289,22 @@ class ExportedFiles:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelDownload:
+    """Modelo de IA que ainda será baixado (só na primeira vez) antes de uma etapa."""
+
+    name: str  # nome mostrado ao usuário, por exemplo "Whisper small"
+    size_mb: int  # tamanho aproximado do download
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise InvalidDataError("Download de modelo: o nome não pode ser vazio.")
+        if self.size_mb <= 0:
+            raise InvalidDataError(
+                f"Download de modelo: o tamanho deve ser positivo ({self.size_mb} MB)."
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class ProgressEvent:
     """Aviso de progresso: `fraction` é o da etapa e `overall` o do trabalho inteiro."""
 

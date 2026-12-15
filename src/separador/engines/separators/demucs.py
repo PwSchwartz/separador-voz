@@ -24,14 +24,25 @@ import numpy as np
 import numpy.typing as npt
 import soundfile as sf
 import torch
+import yaml
 from julius.resample import resample_frac
 
 from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
-from separador.engines.model_cache import use_models_dir
-from separador.errors import InvalidDataError, ProcessingCancelled, SeparationError
-from separador.models import Device, FractionCallback, SeparationResult
+from separador.engines.model_cache import (
+    cached_hub_file,
+    is_connection_error,
+    offline_error,
+    use_models_dir,
+)
+from separador.errors import (
+    InvalidDataError,
+    ModelDownloadError,
+    ProcessingCancelled,
+    SeparationError,
+)
+from separador.models import Device, FractionCallback, ModelDownload, SeparationResult
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +237,37 @@ def load_demucs_model(name: str = config.DEMUCS_MODEL) -> StemModel:
     return _DemucsModel(get_model(name))
 
 
+def is_demucs_model_cached(name: str = config.DEMUCS_MODEL) -> bool:
+    """True se o modelo (a definição do conjunto e todos os pesos) já foi baixado.
+
+    Segue o caminho de demucs.hf.get_hf_model, consultando só o cache em MODELS_DIR.
+    """
+    from demucs.hf import DEFAULT_NAMESPACE, hf_repo_name
+
+    repo_id = f"{DEFAULT_NAMESPACE}/{hf_repo_name(name)}"
+    bag_file = cached_hub_file(repo_id, f"{name}.yaml")
+    if bag_file is None:
+        return False
+    signatures = bag_signatures(bag_file.read_text(encoding="utf-8"))
+    return bool(signatures) and all(
+        cached_hub_file(repo_id, f"{signature}.safetensors") is not None for signature in signatures
+    )
+
+
+def bag_signatures(bag_yaml: str) -> list[str]:
+    """Assinaturas dos modelos listados na definição (YAML) de um conjunto do Demucs."""
+    bag = yaml.safe_load(bag_yaml)
+    models = bag.get("models") if isinstance(bag, dict) else None
+    if not isinstance(models, list):
+        return []
+    return [str(signature) for signature in models]
+
+
+def demucs_display_name(name: str = config.DEMUCS_MODEL) -> str:
+    """Nome do modelo mostrado ao usuário."""
+    return f"Demucs {name}"
+
+
 def _use_models_dir() -> None:
     """Faz o Hugging Face Hub e o torch.hub (legado) guardarem os pesos em MODELS_DIR."""
     use_models_dir()
@@ -245,8 +287,10 @@ class DemucsSeparator:
         model_loader: Callable[[], StemModel] = load_demucs_model,
         chunk_seconds: float = config.SEPARATION_CHUNK_SECONDS,
         overlap_seconds: float = config.SEPARATION_CHUNK_OVERLAP_SECONDS,
+        is_model_cached: Callable[[], bool] = is_demucs_model_cached,
     ) -> None:
         self._model_loader = model_loader
+        self._is_model_cached = is_model_cached
         self._model: StemModel | None = None
         self._chunk_seconds = chunk_seconds
         self._overlap_seconds = overlap_seconds
@@ -274,7 +318,7 @@ class DemucsSeparator:
         )
         try:
             self._separate_to(audio_path, result, on_progress, cancel)
-        except (ProcessingCancelled, SeparationError):
+        except (ProcessingCancelled, SeparationError, ModelDownloadError):
             _remove_outputs(result)
             raise
         except Exception as exc:
@@ -284,6 +328,19 @@ class DemucsSeparator:
                 detail=f"{type(exc).__name__}: {exc}",
             ) from exc
         return result
+
+    def pending_download(self) -> ModelDownload | None:
+        """O modelo a baixar antes da separação, ou None se ele já estiver carregado ou no disco."""
+        if self._model is not None:
+            return None
+        try:
+            cached = self._is_model_cached()
+        except Exception as exc:  # a consulta só decide um aviso; nunca interrompe a etapa
+            logger.warning("Não foi possível consultar o cache do modelo de separação: %s", exc)
+            return None
+        if cached:
+            return None
+        return ModelDownload(demucs_display_name(), config.DEMUCS_DOWNLOAD_MB)
 
     def release(self) -> None:
         """Descarta o modelo e devolve ao driver a memória da GPU que o PyTorch guardou."""
@@ -299,6 +356,8 @@ class DemucsSeparator:
             try:
                 self._model = self._model_loader()
             except Exception as exc:
+                if is_connection_error(exc):
+                    raise offline_error(demucs_display_name(), exc) from exc
                 raise SeparationError(
                     "Não foi possível carregar o modelo de separação. Na primeira vez ele é "
                     "baixado da internet: verifique a conexão e tente de novo.",

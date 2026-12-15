@@ -1,11 +1,13 @@
 """Testes unitários do motor faster-whisper com um modelo falso (sem baixar nada)."""
 
+import socket
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
+from huggingface_hub.errors import LocalEntryNotFoundError
 
 from separador import config
 from separador.cancellation import CancelToken
@@ -16,8 +18,14 @@ from separador.engines.transcribers.faster_whisper import (
     WhisperModelLike,
     WhisperSegmentLike,
 )
-from separador.errors import HardwareError, ProcessingCancelled, TranscriptionError
-from separador.models import Device, Precision
+from separador.errors import (
+    HardwareError,
+    ModelDownloadError,
+    ProcessingCancelled,
+    TranscriptionError,
+)
+from separador.models import Device, ModelDownload, Precision
+from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
 
 AUDIO = Path("voz.wav")
 
@@ -485,3 +493,81 @@ def test_release_discards_models_and_next_call_reloads() -> None:
     engine.release()  # chamar de novo não dá erro
     run(engine)
     assert len(factory.calls) == 2
+
+
+# --- Download do modelo na primeira vez -------------------------------------------------
+
+
+def whisper_files(with_weights: bool = True) -> dict[str, str]:
+    files = {"config.json": "{}", "tokenizer.json": "{}", "vocabulary.txt": "a"}
+    if with_weights:
+        files["model.bin"] = "pesos"
+    return files
+
+
+def test_model_cache_check_follows_the_hub_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    use_temporary_models_dir(monkeypatch, tmp_path)
+    assert not fw.is_whisper_model_cached("small")
+    add_to_hub_cache("Systran/faster-whisper-small", whisper_files(with_weights=False))
+    assert not fw.is_whisper_model_cached("small")  # download interrompido
+    add_to_hub_cache("Systran/faster-whisper-small", whisper_files())
+    assert fw.is_whisper_model_cached("small")
+    assert not fw.is_whisper_model_cached("medium")
+
+
+@pytest.mark.parametrize(
+    ("precision", "expected"),
+    [
+        (Precision.FAST, ModelDownload("Whisper small", 484)),
+        (Precision.BALANCED, ModelDownload("Whisper medium", 1530)),
+        (Precision.MAX, ModelDownload("Whisper large-v3", 3090)),
+    ],
+)
+def test_pending_download_by_precision(precision: Precision, expected: ModelDownload) -> None:
+    asked: list[str] = []
+
+    def not_cached(model_name: str) -> bool:
+        asked.append(model_name)
+        return False
+
+    engine = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=not_cached)
+    assert engine.pending_download(precision) == expected
+    assert asked == [config.WHISPER_MODELS[precision]]
+
+
+def test_no_pending_download_when_cached_or_loaded() -> None:
+    cached = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=lambda _: True)
+    assert cached.pending_download(Precision.FAST) is None
+    engine = FasterWhisperTranscriber(
+        model_factory=FakeFactory({Device.CPU: FakeModel(sample_segments())}),
+        is_model_cached=lambda _: False,
+    )
+    run(engine, precision=Precision.FAST)
+    assert engine.pending_download(Precision.FAST) is None
+    assert engine.pending_download(Precision.BALANCED) is not None
+
+
+def test_failed_cache_check_never_blocks_the_step() -> None:
+    def broken(model_name: str) -> bool:
+        raise OSError("cache ilegível")
+
+    engine = FasterWhisperTranscriber(model_factory=FakeFactory({}), is_model_cached=broken)
+    assert engine.pending_download(Precision.FAST) is None
+
+
+@pytest.mark.parametrize("device", [Device.CUDA, Device.CPU])
+def test_offline_first_download_is_a_clear_error_without_cpu_retry(device: Device) -> None:
+    offline = LocalEntryNotFoundError("cannot find the requested files in the local cache")
+    offline.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
+    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())}, errors={device: offline})
+    engine = FasterWhisperTranscriber(model_factory=factory)
+    with pytest.raises(ModelDownloadError) as info:
+        run(engine, device=device, precision=Precision.BALANCED)
+    assert info.value.user_message == (
+        "Sem conexão para baixar o modelo Whisper medium. "
+        "Conecte-se à internet uma vez para concluir a instalação."
+    )
+    assert [call[1] for call in factory.calls] == [device]  # a CPU não resolveria
+    assert engine.last_fallback_reason is None

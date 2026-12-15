@@ -18,7 +18,12 @@ from separador import config, pipeline
 from separador.cancellation import CancelToken
 from separador.engines.base import Separator, Transcriber, Translator
 from separador.engines.registry import EngineRegistry, separators, transcribers
-from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.errors import (
+    InvalidInputError,
+    ModelDownloadError,
+    ProcessingCancelled,
+    SeparadorError,
+)
 from separador.models import (
     Cue,
     Device,
@@ -28,6 +33,7 @@ from separador.models import (
     GpuInfo,
     JobConfig,
     JobResult,
+    ModelDownload,
     OutputSelection,
     Precision,
     ProgressEvent,
@@ -474,6 +480,74 @@ def test_tracker_clamps_fractions_and_never_goes_back() -> None:
     overall = [e.overall for e in events]
     assert overall == sorted(overall)
     assert overall[1] == overall[0]
+
+
+# --- Download dos modelos na primeira vez ----------------------------------------------
+
+
+def test_step_with_a_model_to_download_starts_with_the_download_message(video: Path) -> None:
+    harness = Harness(
+        separator=FakeSeparator(download=ModelDownload("Demucs htdemucs", 84)),
+        transcriber=FakeTranscriber(download=ModelDownload("Whisper medium", 1530)),
+    )
+    harness.run(make_job(video, precision=Precision.BALANCED))
+    first = {step: next(e for e in harness.events if e.step is step) for step in ALL_STEPS}
+    assert first[StepName.SEPARATE].message == (
+        "Baixando o modelo Demucs htdemucs (só na primeira vez, ~84 MB)…"
+    )
+    assert first[StepName.TRANSCRIBE].message == (
+        "Baixando o modelo Whisper medium (só na primeira vez, ~1,5 GB)…"
+    )
+    assert first[StepName.SEPARATE].fraction == 0.0
+    assert harness.transcriber.download_precisions == [Precision.BALANCED]
+    # Com o modelo pronto, o progresso da etapa volta à mensagem de sempre.
+    after = [e.message for e in harness.events if e.step is StepName.SEPARATE][1:]
+    assert after and set(after) == {"Separando a voz…"}
+    assert_overall_monotonic(harness.events)
+
+
+def test_models_already_on_disk_skip_the_download_message(video: Path) -> None:
+    harness = Harness()
+    harness.run(make_job(video))
+    assert not [e for e in harness.events if e.message.startswith("Baixando")]
+
+
+def test_download_message_appears_only_the_first_time(video: Path) -> None:
+    harness = Harness(separator=FakeSeparator(download=ModelDownload("Demucs htdemucs", 84)))
+    harness.run(make_job(video))
+    harness.events.clear()
+    harness.run(make_job(video))
+    assert not [e for e in harness.events if e.message.startswith("Baixando")]
+
+
+def test_steps_without_a_model_never_ask_for_downloads(video: Path) -> None:
+    harness = Harness(transcriber=FakeTranscriber(download=ModelDownload("Whisper small", 484)))
+    harness.run(make_job(video, outputs=OutputSelection(True, True, False)))
+    assert harness.transcriber.download_precisions == []
+
+
+@pytest.mark.parametrize(
+    ("size_mb", "text"),
+    [
+        (84, "84 MB"),
+        (484, "484 MB"),
+        (999, "999 MB"),
+        (1000, "1,0 GB"),
+        (1530, "1,5 GB"),
+        (3090, "3,1 GB"),
+    ],
+)
+def test_format_size_mb(size_mb: int, text: str) -> None:
+    assert pipeline.format_size_mb(size_mb) == text
+
+
+def test_offline_download_error_reaches_the_caller_unchanged(video: Path) -> None:
+    error = ModelDownloadError("Sem conexão para baixar o modelo Demucs htdemucs.")
+    steps = Steps()
+    steps.failures[StepName.SEPARATE] = error
+    with pytest.raises(ModelDownloadError) as caught:
+        Harness(steps=steps).run(make_job(video))
+    assert caught.value is error
 
 
 # --- Fallback, avisos e dispositivo ----------------------------------------------------

@@ -32,3 +32,6 @@ htmlcov/
 
 # Saídas do programa
 output/
+
+# Empacotamento (downloads do build.ps1)
+packaging/cache/

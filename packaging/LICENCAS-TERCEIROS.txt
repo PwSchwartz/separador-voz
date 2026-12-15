@@ -1,0 +1,135 @@
+Separador de Voz e Legendas - licenças de terceiros
+====================================================
+
+Este aplicativo inclui software de terceiros, distribuído sob as licenças abaixo.
+Os textos completos estão na pasta "licencas", ao lado deste arquivo (uma subpasta
+por pacote Python, com a versão incluída, além de GPL-3.0.txt, LGPL-3.0.txt e
+Python-LICENSE.txt), e em "ffmpeg\LICENSE.txt".
+
+Bibliotecas sob a LGPL são DLLs ou módulos separados, que podem ser trocados por
+versões compatíveis modificadas pelo usuário. Os links indicam onde obter o
+código-fonte correspondente.
+
+
+Componentes principais
+----------------------
+
+FFmpeg 9.1 (pasta "ffmpeg": ffmpeg.exe, ffprobe.exe e DLLs)
+    Licença: GNU LGPL versão 3 ou posterior. Build "lgpl-shared" do projeto
+    FFmpeg-Builds (sem --enable-gpl e sem --enable-nonfree), versão
+    n9.1-34-g0cad0744d7.
+    Código-fonte: https://git.ffmpeg.org/ffmpeg.git (tag n9.1 e commit 0cad0744d7)
+    Scripts da build: https://github.com/FFmpeg-Builds/FFmpeg-Builds
+
+Qt 6 e PySide6 (pacotes pyside6-essentials e shiboken6; pasta _internal\PySide6)
+    Licença: GNU LGPL versão 3 (entre as opções LGPL-3.0, GPL-2.0 e GPL-3.0).
+    Código-fonte: https://download.qt.io/official_releases/QtForPython/ e
+    https://code.qt.io/
+
+PyTorch (pacote torch; pasta _internal\torch)
+    Licença: BSD-3-Clause, com componentes de terceiros listados nos textos da
+    pasta licencas\torch-*. A pasta torch\lib inclui bibliotecas da NVIDIA
+    (CUDA 13: cuBLAS, cuFFT, cuRAND, cuSOLVER, cuSPARSE, NVRTC, nvJitLink, CUPTI,
+    NVTX; cuDNN 9), redistribuídas sob as licenças da NVIDIA
+    (https://docs.nvidia.com/cuda/eula/ e https://docs.nvidia.com/deeplearning/cudnn/sla/),
+    e o Intel OpenMP (libiomp5md.dll), sob a Intel Simplified Software License.
+
+Demucs (pacote demucs)
+    Licença: MIT. Copyright (c) Meta Platforms, Inc.
+    O modelo htdemucs (MIT) não vem incluído: é baixado do Hugging Face
+    (adefossez/HTDemucs) no primeiro uso.
+
+faster-whisper (pacote faster-whisper)
+    Licença: MIT. Copyright (c) SYSTRAN.
+    Inclui o modelo Silero VAD (MIT, Silero Team) em faster_whisper\assets.
+    Os modelos Whisper (MIT, OpenAI; convertidos para o CTranslate2 pela SYSTRAN)
+    não vêm incluídos: são baixados do Hugging Face (Systran/faster-whisper-*) no
+    primeiro uso.
+
+CTranslate2 (pacote ctranslate2)
+    Licença: MIT. Copyright (c) OpenNMT. https://github.com/OpenNMT/CTranslate2
+    Inclui o cuDNN 9 (cudnn64_9.dll, licença da NVIDIA) e o Intel OpenMP
+    (libiomp5md.dll, Intel Simplified Software License).
+
+NVIDIA cuBLAS 12 (pacote nvidia-cublas-cu12; pasta _internal\nvidia\cublas\bin)
+    Licença: NVIDIA (proprietária), que permite redistribuir estas bibliotecas
+    junto com aplicativos. https://docs.nvidia.com/cuda/eula/
+    O pacote nvidia-cuda-nvrtc-cu12 é dependência dele, mas não é incluído.
+
+PyAV (pacote av; pasta _internal\av.libs)
+    Licença do PyAV: BSD-3-Clause. A pasta av.libs traz as bibliotecas do FFmpeg
+    8 usadas pelo PyAV (LGPL versão 3 ou posterior) e as que elas carregam:
+    libx264 e libx265 (GNU GPL versão 2 ou posterior), libvpx, libdav1d, libopus,
+    libwebp e libvmaf (BSD), SVT-AV1 (BSD-3-Clause-Clear), libvpl (MIT), libiconv
+    (LGPL-2.1), zlib (zlib), libgcc/libstdc++ (GPL com exceção de runtime) e
+    winpthreads (MIT).
+    Código-fonte: https://github.com/PyAV-Org/PyAV e
+    https://github.com/PyAV-Org/pyav-ffmpeg
+
+lameenc (pacote lameenc; usado pelo Demucs)
+    Licença: GNU LGPL versão 3 ou posterior; inclui o LAME (LGPL).
+    Código-fonte: https://github.com/chrisstaite/lameenc
+
+Python 3.11
+    Licença: Python Software Foundation License (licencas\Python-LICENSE.txt).
+    Inclui OpenSSL (Apache-2.0), SQLite (domínio público), libffi (MIT), bzip2,
+    xz e zlib, cujas licenças estão no mesmo texto.
+
+Microsoft Visual C++ Runtime (vcruntime140.dll, msvcp140.dll e variantes)
+    Redistribuído conforme os termos do Microsoft Visual Studio.
+
+PyInstaller (o carregador dos executáveis)
+    Licença: GNU GPL versão 2 com exceção que permite distribuir os executáveis
+    gerados sob qualquer licença. https://pyinstaller.org/en/stable/license.html
+
+
+Outros pacotes Python incluídos
+-------------------------------
+
+    annotated-doc            MIT
+    annotated-types          MIT
+    anyio                    MIT
+    cffi                     MIT-0
+    click                    BSD-3-Clause
+    colorama                 BSD-3-Clause
+    einops                   MIT
+    filelock                 MIT
+    flatbuffers              Apache-2.0
+    fsspec                   BSD-3-Clause
+    h11                      MIT
+    hf-xet                   Apache-2.0
+    httpcore2                BSD-3-Clause
+    httpx2                   BSD-3-Clause
+    huggingface-hub          Apache-2.0
+    idna                     BSD-3-Clause
+    jinja2                   BSD-3-Clause
+    julius                   MIT
+    markdown-it-py           MIT
+    markupsafe               BSD-3-Clause
+    mdurl                    MIT
+    mpmath                   BSD-3-Clause
+    networkx                 BSD-3-Clause
+    numpy                    BSD-3-Clause, 0BSD, MIT, Zlib e CC0-1.0; numpy.libs
+                             inclui o OpenBLAS (BSD-3-Clause)
+    onnxruntime              MIT (avisos de terceiros em licencas\onnxruntime-*)
+    packaging                Apache-2.0 ou BSD-2-Clause
+    protobuf                 BSD-3-Clause
+    pycparser                BSD-3-Clause
+    pydantic                 MIT
+    pydantic-core            MIT
+    pygments                 BSD-2-Clause
+    pyyaml                   MIT
+    rich                     MIT
+    safetensors              Apache-2.0
+    setuptools               MIT
+    shellingham              ISC
+    soundfile                BSD-3-Clause; inclui o libsndfile (LGPL-2.1,
+                             _internal\_soundfile_data)
+    sphn                     Apache-2.0
+    sympy                    BSD-3-Clause
+    tokenizers               Apache-2.0
+    tqdm                     MPL-2.0 e MIT
+    truststore               MIT
+    typer                    MIT
+    typing-extensions        PSF-2.0
+    typing-inspection        MIT

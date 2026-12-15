@@ -50,7 +50,9 @@ def preload_cuda12_libraries() -> None:
 
 
 def package_bin_dir(package: str) -> Path | None:
-    """Pasta bin de um pacote nvidia-* instalado, ou None se não existir."""
+    """Pasta bin de um pacote nvidia-* (instalado ou empacotado), ou None se não existir."""
+    if getattr(sys, "frozen", False):
+        return bundled_bin_dir(package)
     try:
         spec = importlib.util.find_spec(package)
     except ModuleNotFoundError:
@@ -58,6 +60,19 @@ def package_bin_dir(package: str) -> Path | None:
     if spec is None or not spec.submodule_search_locations:
         return None
     bin_dir = Path(next(iter(spec.submodule_search_locations))) / "bin"
+    return bin_dir if bin_dir.is_dir() else None
+
+
+def bundled_bin_dir(package: str) -> Path | None:
+    """Pasta bin do pacote no app empacotado pelo PyInstaller.
+
+    O packaging/separador.spec copia as DLLs para o mesmo caminho relativo da wheel
+    (nvidia/cublas/bin) dentro da pasta de bibliotecas do app (sys._MEIPASS).
+    """
+    base = getattr(sys, "_MEIPASS", None)
+    if base is None:
+        return None
+    bin_dir = Path(base).joinpath(*package.split("."), "bin")
     return bin_dir if bin_dir.is_dir() else None
 
 

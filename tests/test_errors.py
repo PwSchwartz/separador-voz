@@ -16,6 +16,7 @@ SUBCLASSES = [
     errors.ExportError,
     errors.TranslationError,
     errors.HardwareError,
+    errors.ModelDownloadError,
     errors.ProcessingCancelled,
 ]
 

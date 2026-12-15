@@ -74,3 +74,56 @@ def test_package_bin_dir_finds_installed_cublas() -> None:
     bin_dir = cuda_libs.package_bin_dir(config.CUBLAS12_PACKAGE)
     assert bin_dir is not None
     assert all((bin_dir / name).is_file() for name in config.CUBLAS12_DLLS)
+
+
+# --- App empacotado (PyInstaller) --------------------------------------------------------------
+
+
+@pytest.fixture
+def frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Simula o .exe: sys.frozen e a pasta de bibliotecas em sys._MEIPASS."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    return tmp_path
+
+
+def make_bundled_bin(base: Path) -> Path:
+    bin_dir = base / "nvidia" / "cublas" / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in config.CUBLAS12_DLLS:
+        (bin_dir / name).write_bytes(b"")
+    return bin_dir
+
+
+def test_frozen_app_finds_bundled_dlls(frozen: Path) -> None:
+    bin_dir = make_bundled_bin(frozen)
+    assert cuda_libs.package_bin_dir(config.CUBLAS12_PACKAGE) == bin_dir
+
+
+def test_frozen_app_ignores_the_installed_package(frozen: Path) -> None:
+    """Empacotado, só vale a pasta do app (o Python de desenvolvimento pode nem existir)."""
+    assert cuda_libs.package_bin_dir(config.CUBLAS12_PACKAGE) is None
+
+
+def test_frozen_app_preloads_bundled_dlls(frozen: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir = make_bundled_bin(frozen)
+    monkeypatch.setattr(sys, "platform", "win32")
+    directories: list[str] = []
+    loaded: list[str] = []
+    monkeypatch.setattr(os, "add_dll_directory", directories.append, raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", loaded.append, raising=False)
+    cuda_libs.preload_cuda12_libraries()
+    assert directories == [str(bin_dir)]
+    assert loaded == [str(bin_dir / name) for name in config.CUBLAS12_DLLS]
+
+
+def test_frozen_app_without_dlls_raises(frozen: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(HardwareError):
+        cuda_libs.preload_cuda12_libraries()
+
+
+def test_frozen_without_meipass_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    assert cuda_libs.package_bin_dir(config.CUBLAS12_PACKAGE) is None

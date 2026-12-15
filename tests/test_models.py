@@ -17,6 +17,7 @@ from separador.models import (
     JobConfig,
     JobResult,
     MediaInfo,
+    ModelDownload,
     OutputSelection,
     Precision,
     ProgressEvent,
@@ -310,6 +311,20 @@ def test_job_result_valid() -> None:
 def test_exported_files() -> None:
     files = ExportedFiles(voice_path=None, background_path=None, subtitle_path=Path("a.srt"))
     assert files.subtitle_path == Path("a.srt")
+
+
+# --- ModelDownload -------------------------------------------------------------
+
+
+def test_model_download_valid() -> None:
+    download = ModelDownload("Whisper small", 484)
+    assert (download.name, download.size_mb) == ("Whisper small", 484)
+
+
+@pytest.mark.parametrize(("name", "size_mb"), [("", 10), ("  ", 10), ("Demucs", 0), ("x", -1)])
+def test_model_download_invalid(name: str, size_mb: int) -> None:
+    with pytest.raises(InvalidDataError):
+        ModelDownload(name, size_mb)
 
 
 # --- ProgressEvent -------------------------------------------------------------

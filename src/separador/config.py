@@ -10,6 +10,17 @@ from separador.models import Device, Precision, StepName
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 APP_VERSION: Final[str] = __version__
+APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
+# Identidade do app na barra de tarefas do Windows (agrupa as janelas e fixa o ícone).
+APP_USER_MODEL_ID: Final[str] = "SeparadorVoz.SeparadorDeVozELegendas"
+# Executáveis do app empacotado: a interface gráfica leva o APP_NAME.
+CLI_EXECUTABLE_NAME: Final[str] = "separador"
+# Argumento oculto da interface: abre, espera a detecção do hardware e fecha (verificação).
+GUI_AUTOTEST_FLAG: Final[str] = "--autoteste"
+GUI_AUTOTEST_TIMEOUT_SECONDS: Final[float] = 180.0
+# Bibliotecas de IA que o autoteste importa: no app empacotado, falta de alguma é defeito
+# do pacote (a detecção de hardware nem importa o torch num PC sem GPU NVIDIA).
+GUI_AUTOTEST_MODULES: Final[tuple[str, ...]] = ("torch", "faster_whisper", "demucs.htdemucs")
 
 # Áudio
 SAMPLE_RATE: Final[int] = 48000  # padrão do Vegas
@@ -28,6 +39,13 @@ WHISPER_MODELS: Final[dict[Precision, str]] = {
     Precision.FAST: "small",
     Precision.BALANCED: "medium",
     Precision.MAX: "large-v3",
+}
+# Tamanho aproximado do download de cada modelo, em MB (avisado só na primeira vez).
+DEMUCS_DOWNLOAD_MB: Final[int] = 84
+WHISPER_DOWNLOAD_MB: Final[dict[Precision, int]] = {
+    Precision.FAST: 484,
+    Precision.BALANCED: 1530,
+    Precision.MAX: 3090,
 }
 MIN_VRAM_GB: Final[dict[Precision, float]] = {
     Precision.FAST: 2.0,
@@ -179,6 +197,7 @@ SEPARATION_CHUNK_SECONDS: Final[float] = 30.0
 SEPARATION_CHUNK_OVERLAP_SECONDS: Final[float] = 2.0
 
 # Transcrição (faster-whisper)
+WHISPER_WEIGHTS_FILENAME: Final[str] = "model.bin"  # pesos do modelo no CTranslate2
 # Tipo numérico do modelo: float16 aproveita a GPU; int8 é o mais rápido na CPU.
 WHISPER_COMPUTE_TYPES: Final[dict[Device, str]] = {
     Device.CUDA: "float16",

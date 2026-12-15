@@ -43,6 +43,10 @@ class TranscriptionError(SeparadorError):
     """Falha ao transcrever o áudio."""
 
 
+class ModelDownloadError(SeparadorError):
+    """Sem conexão para baixar, na primeira vez, um modelo de IA que ainda não está no disco."""
+
+
 class SubtitleError(SeparadorError):
     """Falha ao montar ou gravar a legenda."""
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Ícone do aplicativo (origem do packaging/icone.ico): ondas de áudio sobre o laranja. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#F2A33A"/>
+  <g fill="#1A1207">
+    <rect x="35" y="100" width="26" height="56" rx="13"/>
+    <rect x="75" y="64" width="26" height="128" rx="13"/>
+    <rect x="115" y="40" width="26" height="176" rx="13"/>
+    <rect x="155" y="76" width="26" height="104" rx="13"/>
+    <rect x="195" y="108" width="26" height="40" rx="13"/>
+  </g>
+</svg>

@@ -12,6 +12,10 @@ Regras comuns a todos os motores:
   dispara essa volta. Depois de cada chamada, `last_device` diz o dispositivo
   efetivamente usado (CPU ou CUDA) e `last_fallback_reason` explica, em
   português, por que a GPU foi abandonada (None se não foi);
+- na primeira vez o motor baixa o modelo da internet. Sem conexão para isso, lança
+  ModelDownloadError (e não a subclasse do método), sem tentar a CPU: o download não
+  depende do dispositivo. `pending_download()` informa, antes da etapa e sem acessar a
+  rede, se esse download ainda vai acontecer; na dúvida devolve None, nunca lança erro;
 - `release()` descarta o modelo carregado e devolve a memória (inclusive a da
   GPU); a próxima chamada carrega o modelo de novo. Chamar mais de uma vez, ou
   antes de qualquer uso, não tem efeito nem lança erro.
@@ -22,7 +26,14 @@ from pathlib import Path
 from typing import Protocol
 
 from separador.cancellation import CancelToken
-from separador.models import Device, FractionCallback, Precision, SeparationResult, Transcript
+from separador.models import (
+    Device,
+    FractionCallback,
+    ModelDownload,
+    Precision,
+    SeparationResult,
+    Transcript,
+)
 
 
 class Separator(Protocol):
@@ -49,6 +60,10 @@ class Separator(Protocol):
         Lança SeparationError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
+        ...
+
+    def pending_download(self) -> ModelDownload | None:
+        """Modelo que `separate` ainda vai baixar, ou None se ele já estiver no disco."""
         ...
 
     def release(self) -> None:
@@ -82,6 +97,10 @@ class Transcriber(Protocol):
         Lança TranscriptionError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
+        ...
+
+    def pending_download(self, precision: Precision) -> ModelDownload | None:
+        """Modelo da `precision` que `transcribe` ainda vai baixar; None se já estiver no disco."""
         ...
 
     def release(self) -> None:

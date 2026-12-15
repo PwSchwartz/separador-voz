@@ -110,11 +110,14 @@ class MainWindow(QMainWindow):
         dialogs: Dialogs | None = None,
         log_path: Path | None = None,
         parent: QWidget | None = None,
+        persist: bool = True,
     ) -> None:
+        """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
         self._controller = controller
         self._dialogs = dialogs or Dialogs()
         self._log_path = log_path
+        self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
         self._fixed_dir: Path | None = None  # lembrada mesmo com "Mesma pasta do vídeo"
@@ -696,6 +699,8 @@ class MainWindow(QMainWindow):
 
     def save_now(self) -> None:
         self._save_timer.stop()
+        if not self._persist:
+            return
         try:
             save_preferences(self.current_preferences())
         except PreferencesError as error:
