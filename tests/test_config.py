@@ -1,5 +1,6 @@
 """Testes das configurações e constantes."""
 
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -69,7 +70,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def test_app_version_matches_pyproject() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    assert project["version"] == config.APP_VERSION == "2.0.0"
+    assert project["version"] == config.APP_VERSION
+    assert re.fullmatch(r"\d+\.\d+\.\d+", config.APP_VERSION)
 
 
 def test_installer_app_id_never_changes() -> None:
@@ -98,6 +100,13 @@ def test_third_party_notices_in_the_source_tree() -> None:
     path = config.third_party_notices_path()
     assert path == ROOT / "packaging" / config.THIRD_PARTY_NOTICES_FILENAME
     assert "GPL-3.0-or-later" in path.read_text(encoding="utf-8")
+
+
+def test_source_code_offer_uses_the_repository_url() -> None:
+    assert config.REPOSITORY_URL == "https://github.com/PwSchwartz/separador-voz"
+    notices = config.third_party_notices_path().read_text(encoding="utf-8")
+    assert config.REPOSITORY_URL in notices
+    assert config.RELEASES_URL in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_third_party_notices_next_to_the_packaged_executables(

@@ -16,6 +16,10 @@ APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e g
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
 APP_LICENSE: Final[str] = "GPL-3.0-or-later"
 APP_LICENSE_NAME: Final[str] = "GNU GPL versão 3 ou posterior"
+# Repositório público: oferta do código-fonte exigida pela GPL ("Sobre",
+# LICENCAS-TERCEIROS.txt) e página de downloads (Releases).
+REPOSITORY_URL: Final[str] = "https://github.com/PwSchwartz/separador-voz"
+RELEASES_URL: Final[str] = f"{REPOSITORY_URL}/releases"
 # Na pasta do app empacotado, ao lado dos executáveis (copiados pelo packaging/licencas.py).
 APP_LICENSE_FILENAME: Final[str] = "LICENSE.txt"
 THIRD_PARTY_NOTICES_FILENAME: Final[str] = "LICENCAS-TERCEIROS.txt"

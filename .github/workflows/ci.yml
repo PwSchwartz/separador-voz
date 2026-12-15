@@ -1,0 +1,70 @@
+# Verificações a cada push e pull request. O runner não tem GPU: os testes marcados "gpu"
+# não são selecionados; os de modelos rodam na CPU, com os pesos em cache.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_LOCKED: "1" # falha se o uv.lock não corresponder ao pyproject.toml
+  HF_HUB_DISABLE_SYMLINKS: "1" # o cache do GitHub guarda arquivos comuns, sem links
+  # Build completa (tem o filtro flite, que sintetiza a fala dos testes).
+  FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z
+  FFMPEG_SHA256: 1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16
+
+jobs:
+  verificacoes:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Instalar as dependências
+        run: uv sync
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Formatação
+        run: uv run ruff format --check .
+
+      - name: Tipos
+        run: uv run mypy src tests
+
+      - name: Instalar o FFmpeg
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
+          $folder = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "SHA-256 inesperado no FFmpeg: $hash" }
+          7z x $archive "-o$folder" -y | Out-Null
+          $bin = (Get-ChildItem $folder -Recurse -Directory -Filter bin | Select-Object -First 1).FullName
+          & "$bin\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: Cache dos modelos de IA
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/Separador de Voz e Legendas/models
+          key: modelos-htdemucs-whisper-small-v1 # mude ao trocar os modelos
+
+      - name: Testes
+        run: uv run pytest -m "not gpu" --durations=10

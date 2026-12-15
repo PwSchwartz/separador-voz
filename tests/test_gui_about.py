@@ -27,6 +27,13 @@ def test_about_shows_name_version_and_license() -> None:
     assert any("GNU GPL versão 3 ou posterior (GPL-3.0-or-later)" in text for text in texts)
 
 
+def test_about_links_to_the_source_code(qtbot: QtBot) -> None:
+    dialog = AboutDialog(None, lambda path: None)
+    qtbot.addWidget(dialog)
+    assert f'href="{config.REPOSITORY_URL}"' in dialog.source_link.text()
+    assert dialog.source_link.openExternalLinks()
+
+
 def test_link_opens_the_third_party_notices(qtbot: QtBot, tmp_path: Path) -> None:
     notices = tmp_path / "LICENCAS-TERCEIROS.txt"
     opened: list[Path] = []

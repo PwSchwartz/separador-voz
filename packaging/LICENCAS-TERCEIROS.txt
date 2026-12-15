@@ -17,7 +17,13 @@ precisa seguir a GPL. Por isso o aplicativo inteiro é GPL-3.0-or-later, licenç
 compatível com a GPL-2.0-or-later desses componentes e com as demais licenças
 listadas abaixo (LGPL, MIT, BSD, Apache-2.0 e outras).
 
-Quem distribuir o aplicativo deve oferecer junto o código-fonte correspondente,
+Código-fonte do aplicativo, incluindo os scripts que geram os executáveis e o
+instalador: https://github.com/PwSchwartz/separador-voz
+Cada versão publicada corresponde à tag de mesmo número nesse repositório (por
+exemplo, v2.0.0 para a versão 2.0.0). O código-fonte dos componentes de terceiros
+está nos endereços indicados abaixo.
+
+Quem redistribuir o aplicativo deve oferecer junto o código-fonte correspondente,
 conforme a seção 6 da GPL-3.0.
 
 
@@ -41,8 +47,8 @@ Componentes principais
 FFmpeg 9.1 (pasta "ffmpeg": ffmpeg.exe, ffprobe.exe e DLLs)
     Licença: GNU LGPL versão 3 ou posterior. Build "lgpl-shared" do projeto
     FFmpeg-Builds (sem --enable-gpl e sem --enable-nonfree), versão
-    n9.1-34-g0cad0744d7.
-    Código-fonte: https://git.ffmpeg.org/ffmpeg.git (tag n9.1 e commit 0cad0744d7)
+    n9.1-7-gb19b76de55.
+    Código-fonte: https://git.ffmpeg.org/ffmpeg.git (tag n9.1 e commit b19b76de55)
     Scripts da build: https://github.com/FFmpeg-Builds/FFmpeg-Builds
 
 Qt 6 e PySide6 (pacotes pyside6-essentials e shiboken6; pasta _internal\PySide6)

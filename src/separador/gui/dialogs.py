@@ -83,7 +83,7 @@ def about_texts() -> list[str]:
 
 
 class AboutDialog(QDialog):
-    """Nome, versão, licença e o link para as licenças de terceiros."""
+    """Nome, versão, licença e os links do código-fonte e das licenças de terceiros."""
 
     def __init__(
         self,
@@ -105,6 +105,11 @@ class AboutDialog(QDialog):
                 label.setObjectName("appTitle")
             self.labels.append(label)
             layout.addWidget(label)
+        url = config.REPOSITORY_URL
+        self.source_link = QLabel(f'Código-fonte: <a href="{url}">{url}</a>')
+        self.source_link.setWordWrap(True)
+        self.source_link.setOpenExternalLinks(True)  # abre no navegador padrão
+        layout.addWidget(self.source_link)
         self.notices_link = QLabel(self._notices_text())
         self.notices_link.setWordWrap(True)
         self.notices_link.linkActivated.connect(self._open_notices)

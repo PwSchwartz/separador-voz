@@ -1,0 +1,76 @@
+# Publica uma versão: a tag v* precisa corresponder ao APP_VERSION do config.py.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  HF_HUB_DISABLE_SYMLINKS: "1"
+  INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+  INNO_SHA256: 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write # criar a Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # as notas usam os commits desde a tag anterior
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Conferir se a tag corresponde ao APP_VERSION
+        shell: pwsh
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+        run: uv run --no-project --python 3.11 python packaging/publicacao.py conferir-tag $env:GITHUB_REF_NAME
+
+      - name: Instalar o Inno Setup
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+          if ($hash -ne $env:INNO_SHA256) { throw "SHA-256 inesperado no Inno Setup: $hash" }
+          $options = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS'
+          $process = Start-Process $setup -ArgumentList $options -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "O Inno Setup terminou com código $($process.ExitCode)." }
+
+      - name: Cache dos modelos de IA
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/Separador de Voz e Legendas/models
+          key: modelos-htdemucs-whisper-small-v1 # a mesma do ci.yml
+
+      - name: Gerar e testar o app e o instalador
+        shell: powershell
+        run: .\packaging\build.ps1 -SemGPU
+
+      - name: Notas da versão e somas SHA-256
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --no-sync python packaging/publicacao.py notas $env:GITHUB_REF_NAME packaging/output build/release
+
+      - name: Publicar a Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem packaging/output -File | ForEach-Object FullName)
+          gh release create $env:GITHUB_REF_NAME @files build/release/SHA256SUMS.txt `
+            --verify-tag --title "Separador de Voz e Legendas $env:GITHUB_REF_NAME" `
+            --notes-file build/release/notas.md
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar a Release.' }

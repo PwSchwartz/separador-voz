@@ -5,6 +5,9 @@
 ;
 ; Instalação por usuário, sem administrador, em {localappdata}\Programs\<APP_NAME>;
 ; o assistente oferece instalar para todos (o que pede administrador).
+;
+; O instalador sai em partes (DiskSpanning): o .exe e os arquivos -1.bin, -2.bin..., que
+; precisam ficar na mesma pasta. O GitHub aceita no máximo 2 GiB por arquivo numa Release.
 
 #ifndef AppId
   #error Defina /DAppId (o build.ps1 passa todos os valores).
@@ -36,8 +39,16 @@
 #ifndef OutputDir
   #error Defina /DOutputDir (o build.ps1 passa todos os valores).
 #endif
+#ifndef ReleasesUrl
+  #error Defina /DReleasesUrl (o build.ps1 passa todos os valores).
+#endif
 #ifndef OutputBaseFilename
   #error Defina /DOutputBaseFilename (o build.ps1 passa todos os valores).
+#endif
+
+; Tamanho de cada parte: 1900 MiB (abaixo de 1,9 GiB). Só muda em testes do próprio script.
+#ifndef SliceBytes
+  #define SliceBytes 1992294400
 #endif
 
 [Setup]
@@ -81,10 +92,8 @@ LZMAUseSeparateProcess=yes
 #ifdef LzmaBlockThreads
 LZMANumBlockThreads={#LzmaBlockThreads}
 #endif
-#ifdef DiskSpanning
 DiskSpanning=yes
-DiskSliceSize=max
-#endif
+DiskSliceSize={#SliceBytes}
 
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
@@ -122,6 +131,39 @@ const
   PathEntryValue = 'EntradaNoPath';
   PathCreatedValue = 'PathCriadoPeloInstalador';
   FileAttributeReparsePoint = $400;
+
+{ --- Partes do instalador (.bin) ------------------------------------------------------- }
+
+{ Sem uma das partes, o Inno só reclamaria no meio da cópia, pedindo um "disco" (e, em
+  modo silencioso, ficaria parado nessa janela). Aqui a conferência vem antes de tudo: toda
+  parte cheia é seguida por outra. O .exe conta no tamanho da primeira. }
+function InitializeSetup: Boolean;
+var
+  BaseName, SliceName, Message: String;
+  Slice: Integer;
+  Size, ExeSize: Int64;
+begin
+  Result := True;
+  if not FileSize64(ExpandConstant('{srcexe}'), ExeSize) then
+    ExeSize := 0;
+  BaseName := ChangeFileExt(ExtractFileName(ExpandConstant('{srcexe}')), '');
+  Slice := 1;
+  repeat
+    SliceName := BaseName + '-' + IntToStr(Slice) + '.bin';
+    if not FileSize64(ExpandConstant('{src}\') + SliceName, Size) then begin
+      Message := 'Falta um arquivo do instalador: ' + SliceName + #13#10#13#10 +
+        'Baixe todos os arquivos desta versão (o .exe e os .bin), deixe-os na mesma pasta, ' +
+        'sem mudar os nomes, e abra o instalador de novo.' + #13#10#13#10 +
+        '{#ReleasesUrl}';
+      SuppressibleMsgBox(Message, mbCriticalError, MB_OK, IDOK);
+      Result := False;
+      Exit;
+    end;
+    if Slice = 1 then
+      Size := Size + ExeSize;
+    Slice := Slice + 1;
+  until Size < {#SliceBytes} - 65536;
+end;
 
 { --- PATH do usuário ------------------------------------------------------------------- }
 

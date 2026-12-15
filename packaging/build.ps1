@@ -11,11 +11,16 @@
       4. copia o FFmpeg (build LGPL, baixada e conferida pelo SHA-256) e as licenças;
       5. testes de fumaça com os EXECUTÁVEIS, num ambiente com PATH reduzido (sem uv, sem
          Python e sem o FFmpeg do sistema, como num PC limpo);
-      6. compila o instalador (packaging/installer.iss) com o ISCC do Inno Setup 6;
-      7. testes de fumaça com o INSTALADOR, numa pasta temporária: instalação silenciosa,
-         executáveis instalados, reinstalação por cima e desinstalação silenciosa; no fim
-         confere que nada do teste ficou em "Aplicativos instalados" nem no PATH;
-      8. mostra o tamanho da pasta, os 10 maiores componentes e o tamanho do instalador.
+      6. compila o instalador (packaging/installer.iss) com o ISCC do Inno Setup 6, em
+         partes: o .exe e os .bin, que precisam ficar na mesma pasta;
+      7. testes de fumaça com o INSTALADOR, numa pasta temporária: recusa quando falta um
+         .bin, instalação silenciosa, executáveis instalados, reinstalação por cima e
+         desinstalação silenciosa; no fim confere que nada do teste ficou em "Aplicativos
+         instalados" nem no PATH;
+      8. mostra o tamanho da pasta, os 10 maiores componentes e as partes do instalador.
+
+    Nenhum teste depende de interação: um processo testado que abra uma janela (fora a do
+    próprio app, no autoteste) é encerrado, e o build falha mostrando o título dela.
 
     Os modelos de IA continuam na pasta de dados do usuário (%LOCALAPPDATA%): se ainda
     não estiverem lá, o teste de "processar" os baixa (precisa de internet). A
@@ -31,13 +36,18 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 
+.PARAMETER SemGPU
+    Para máquinas sem GPU NVIDIA (como as do GitHub Actions): o teste de "hardware" aceita
+    só a CPU, e o de "processar" roda na CPU.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SemInstalador
 #>
 [CmdletBinding()]
 param(
     [string]$FFmpegZip,
-    [switch]$SemInstalador
+    [switch]$SemInstalador,
+    [switch]$SemGPU
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,15 +57,18 @@ $ProgressPreference = 'SilentlyContinue'  # a barra de progresso deixa o downloa
     [Net.SecurityProtocolType]::Tls12
 
 # Build LGPL (sem componentes GPL nem "nonfree") e com DLLs separadas, que podem ser trocadas.
-# As tags datadas do FFmpeg-Builds expiram em poucas semanas: o zip fica em packaging/cache
-# e, para atualizar, troque a URL e o SHA-256 (ou passe -FFmpegZip).
+# As tags diárias do FFmpeg-Builds expiram em poucas semanas; as do último dia do mês ficam
+# por muito mais tempo. Use sempre uma de fim de mês: o GitHub Actions baixa daqui a cada
+# versão publicada. Ao trocar a URL e o SHA-256, atualize o LICENCAS-TERCEIROS.txt.
 $FFmpegUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/' +
-    'autobuild-2026-12-14-12-45/ffmpeg-n9.1-34-g0cad0744d7-win64-lgpl-shared-9.1.zip'
-$FFmpegSha256 = '8bf817dd094cb899615703aeee9a677483000679261118ad839eaf0a702bb187'
+    'autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip'
+$FFmpegSha256 = '6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7'
 
 # Compressão do instalador: lzma2/ultra64 (o nível máximo, no installer.iss). Dividir em
 # blocos comprimidos em paralelo deixa a compilação bem mais rápida e o arquivo quase igual.
-$LzmaBlockThreads = 8
+$LzmaBlockThreads = [math]::Min(8, [Environment]::ProcessorCount)
+# O GitHub recusa arquivos de 2 GiB ou mais numa Release; as partes ficam abaixo disto.
+$MaxPartBytes = 1.9GB
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Packaging = $PSScriptRoot
@@ -119,6 +132,87 @@ function ConvertTo-ArgumentString([string[]]$Arguments) {
     return ($quoted -join ' ')
 }
 
+# --- Processos testados: sem janelas e sem espera infinita --------------------------------
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class SmokeWindows
+{
+    private delegate bool EnumProc(IntPtr window, IntPtr state);
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L, T, R, B; }
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr state);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+
+    // Janelas visíveis (com área) dos processos: "classe: título".
+    public static string[] Visible(int[] processIds)
+    {
+        var wanted = new HashSet<uint>();
+        foreach (int id in processIds) { wanted.Add((uint)id); }
+        var found = new List<string>();
+        EnumWindows((window, state) =>
+        {
+            uint id;
+            Rect rect;
+            GetWindowThreadProcessId(window, out id);
+            if (wanted.Contains(id) && IsWindowVisible(window) && GetWindowRect(window, out rect)
+                && rect.R > rect.L && rect.B > rect.T)
+            {
+                var name = new StringBuilder(256);
+                var title = new StringBuilder(512);
+                GetClassName(window, name, name.Capacity);
+                GetWindowText(window, title, title.Capacity);
+                found.Add(name + ": " + title);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+}
+'@
+
+# Processo em teste e os que ele abriu (o instalador e o desinstalador se relançam de uma
+# cópia temporária). Quem já entrou continua na lista mesmo se o pai terminar.
+$TrackedProcesses = [System.Collections.Generic.HashSet[int]]::new()
+
+function Update-TrackedProcesses {
+    $all = @(Get-CimInstance -Query 'SELECT ProcessId, ParentProcessId FROM Win32_Process')
+    do {
+        $before = $TrackedProcesses.Count
+        foreach ($item in $all) {
+            if ($TrackedProcesses.Contains([int]$item.ParentProcessId)) {
+                $TrackedProcesses.Add([int]$item.ProcessId) | Out-Null
+            }
+        }
+    } while ($TrackedProcesses.Count -gt $before)
+}
+
+function Stop-TrackedProcesses {
+    Update-TrackedProcesses
+    foreach ($id in $TrackedProcesses) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+}
+
+function Assert-NoWindows([string]$Name, [switch]$AllowAppWindow) {
+    # A caixa de diálogo padrão do Windows (#32770) nunca é aceita: é como aparecem os
+    # erros do executável. -AllowAppWindow libera só as janelas do próprio app (autoteste).
+    Update-TrackedProcesses
+    $windows = @([SmokeWindows]::Visible(@($TrackedProcesses)))
+    if ($AllowAppWindow) { $windows = @($windows | Where-Object { $_ -like '#32770:*' }) }
+    if ($windows.Count -gt 0) {
+        Stop-TrackedProcesses
+        Stop-Build "$Name abriu uma janela durante o teste ($($windows -join '; '))."
+    }
+}
+
 # --- Ambiente reduzido dos testes de fumaça ----------------------------------------------
 
 function Get-CleanPath {
@@ -147,6 +241,7 @@ function Invoke-Smoke {
         [string[]]$Arguments = @(),
         [int]$TimeoutSeconds = 600,
         [switch]$NoOutput,
+        [switch]$AllowAppWindow,
         [string]$PathValue = $CleanPath
     )
     $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -169,15 +264,22 @@ function Invoke-Smoke {
     }
     $info.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     $process = [System.Diagnostics.Process]::Start($info)
+    $TrackedProcesses.Clear()
+    $TrackedProcesses.Add($process.Id) | Out-Null
+    $name = [IO.Path]::GetFileName($Exe)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $stdout = $null
     $stderr = $null
     if (-not $NoOutput) {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
     }
-    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-        $process.Kill()
-        Stop-Build "$([IO.Path]::GetFileName($Exe)) $($info.Arguments) passou de $TimeoutSeconds s."
+    while (-not $process.WaitForExit(500)) {
+        Assert-NoWindows $name -AllowAppWindow:$AllowAppWindow
+        if ($clock.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
+            Stop-TrackedProcesses
+            Stop-Build "$name $($info.Arguments) passou de $TimeoutSeconds s."
+        }
     }
     $process.WaitForExit()
     $output = ''
@@ -235,10 +337,42 @@ function Invoke-Iscc([string]$LicenseFile) {
         "/DIconFile=$(Join-Path $Packaging 'icone.ico')",
         "/DOutputDir=$InstallerOutputDir",
         "/DOutputBaseFilename=$InstallerBaseName",
+        "/DReleasesUrl=$ReleasesUrl",
         "/DLzmaBlockThreads=$LzmaBlockThreads",
         (Join-Path $Packaging 'installer.iss')
     )
     Invoke-Native 'ISCC' { & $Iscc @arguments }
+}
+
+function Get-InstallerParts {
+    # O .exe e os .bin desta versão, na ordem em que o instalador os lê.
+    $bins = @(Get-ChildItem -LiteralPath $InstallerOutputDir -Filter "$InstallerBaseName-*.bin" -File |
+        Sort-Object { [int]($_.BaseName -replace '^.*-', '') })
+    return @(Get-Item -LiteralPath $InstallerPath) + $bins
+}
+
+function Test-MissingPart([IO.FileInfo]$Missing, [string]$Directory, [string]$Log) {
+    # Uma pasta com todas as partes menos uma (links, sem copiar 2 GB; por isso ela fica no
+    # mesmo disco do instalador). Deve recusar sozinho, sem janela e sem instalar nada.
+    $folder = Join-Path $InstallerWorkDir 'sem-uma-parte'
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    foreach ($part in Get-InstallerParts) {
+        if ($part.Name -ne $Missing.Name) {
+            New-Item -ItemType HardLink -Path (Join-Path $folder $part.Name) -Value $part.FullName | Out-Null
+        }
+    }
+    $result = Invoke-SilentInstall $Directory $Log -Installer (Join-Path $folder "$InstallerBaseName.exe") -TimeoutSeconds 120
+    Remove-Item -LiteralPath $folder -Recurse -Force
+    $message = "Falta um arquivo do instalador: $($Missing.Name)"
+    $logText = if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Raw -Encoding UTF8 } else { '' }
+    $refused = $result.ExitCode -ne 0 -and $logText.Contains($message) -and
+        -not (Test-Path -LiteralPath $Directory) -and @(Get-AppUninstallEntries).Count -eq 0
+    if ($refused) { return [pscustomobject]@{ ExitCode = 0; Output = $message } }
+    return [pscustomobject]@{
+        ExitCode = -1
+        Output = "sem $($Missing.Name): código $($result.ExitCode), em vez de recusar com '$message'"
+    }
 }
 
 function Get-UserPathValue {
@@ -352,10 +486,16 @@ function Get-FolderSnapshot([string]$Path) {
     return "$($files.Count) arquivos, $bytes bytes"
 }
 
-function Invoke-SilentInstall([string]$Directory, [string]$Log) {
+function Invoke-SilentInstall {
+    param(
+        [string]$Directory,
+        [string]$Log,
+        [string]$Installer = $InstallerPath,
+        [int]$TimeoutSeconds = 1800
+    )
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
         "/DIR=$Directory", '/TASKS=addtopath', "/LOG=$Log")
-    return Invoke-Smoke -Exe $InstallerPath -Arguments $arguments -TimeoutSeconds 900 -NoOutput
+    return Invoke-Smoke -Exe $Installer -Arguments $arguments -TimeoutSeconds $TimeoutSeconds -NoOutput
 }
 
 function Test-Installed([string]$Directory) {
@@ -390,6 +530,7 @@ function Wait-Uninstalled([string]$Directory, [int]$TimeoutSeconds = 180) {
         if (-not (Test-Path -LiteralPath $Directory) -and @(Get-AppUninstallEntries).Count -eq 0) {
             return $true
         }
+        Assert-NoWindows 'O desinstalador'
         Start-Sleep -Milliseconds 500
     }
     return $false
@@ -515,6 +656,7 @@ try {
             $script:Iscc = Find-Iscc
             Write-Host "    ISCC: $Iscc"
             $script:InstallerAppId = Get-PythonValue 'config.INSTALLER_APP_ID'
+            $script:ReleasesUrl = Get-PythonValue 'config.RELEASES_URL'
             $script:AppMutex = Get-PythonValue 'config.APP_MUTEX_NAME'
             $script:DataDir = Get-PythonValue 'config.app_data_dir()'
             $script:ModelsDir = Get-PythonValue 'config.MODELS_DIR'
@@ -611,7 +753,7 @@ try {
         $result = Invoke-Smoke -Exe $cli -Arguments 'hardware' -TimeoutSeconds 300
         Assert-Smoke "$CliName.exe hardware" $result {
             param($out)
-            if (-not $hasNvidia) { return $true }
+            if ($SemGPU -or -not $hasNvidia) { return $out -match 'CPU' }
             ($out -match 'NVIDIA') -and ($out -match 'GPU \(CUDA\)')
         }
         Write-Host ($result.Output.Trim())
@@ -619,6 +761,7 @@ try {
         $video = New-SyntheticVideo (Join-Path $AppDir 'ffmpeg\ffmpeg.exe') $SmokeDir
         $output = Join-Path $SmokeDir 'saida'
         $arguments = @('processar', $video, '--faixa', '0', '--precisao', 'rapida', '--saida', $output)
+        if ($SemGPU) { $arguments += @('--dispositivo', 'cpu') }
         $result = Invoke-Smoke -Exe $cli -Arguments $arguments -TimeoutSeconds 1800
         $folder = Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($video))
         Assert-Smoke "$CliName.exe processar (vídeo sintético de duas faixas)" $result {
@@ -636,7 +779,7 @@ try {
         Write-Host '    legenda.srt:'
         Get-Content -LiteralPath (Join-Path $folder 'legenda.srt') | ForEach-Object { Write-Host "      $_" }
 
-        $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput
+        $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput -AllowAppWindow
         Assert-Smoke "$AppName.exe $AutotestFlag" $result { param($out) $true }
     }
 
@@ -645,16 +788,27 @@ try {
             $license = Join-Path $InstallerWorkDir 'licenca.txt'
             New-InstallerLicense $license
             New-Item -ItemType Directory -Force -Path $InstallerOutputDir | Out-Null
-            # Só o instalador desta versão (e fatias de um DiskSpanning antigo) é substituído.
+            # Só as partes desta versão são substituídas.
             Get-ChildItem -LiteralPath $InstallerOutputDir -Filter "$InstallerBaseName*" -File |
                 Remove-Item -Force
             Invoke-Iscc $license
             if (-not (Test-Path -LiteralPath $InstallerPath)) { Stop-Build "O ISCC não gerou $InstallerPath." }
+            $parts = @(Get-InstallerParts)
+            if ($parts.Count -lt 2) { Stop-Build 'O ISCC não gerou os arquivos .bin do instalador.' }
+            foreach ($part in $parts) {
+                Write-Host ('    {0,14:N0} bytes  {1}' -f $part.Length, $part.Name)
+                if ($part.Length -ge $MaxPartBytes) {
+                    Stop-Build "$($part.Name) passa de $(Format-Size $MaxPartBytes), o limite por parte."
+                }
+            }
         }
 
         Invoke-Phase 'Testes de fumaça do instalador' {
             Assert-NoRealInstallation
-            $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('separador-instalador-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            # Não usa GetTempPath: ele pode vir com nomes curtos (C:\Users\RUNNER~1\...), que
+            # não batem com os caminhos que o instalador grava.
+            $tempDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+            $testRoot = Join-Path $tempDir ('separador-instalador-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             $installDir = Join-Path $testRoot "Programas\$AppName"
             $logs = Join-Path $testRoot 'logs'
             New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -663,6 +817,11 @@ try {
             $preferencesBefore = Test-Path -LiteralPath $PreferencesFile
             Write-Host "    pasta de teste: $installDir"
             try {
+                foreach ($part in @(Get-InstallerParts | Where-Object { $_.Extension -eq '.bin' })) {
+                    $result = Test-MissingPart $part $installDir (Join-Path $logs "sem-$($part.BaseName).log")
+                    Assert-Smoke "recusa, sem janela, quando falta $($part.Name)" $result { param($out) $true }
+                }
+
                 $result = Invoke-SilentInstall $installDir (Join-Path $logs 'instalacao.log')
                 Assert-Smoke 'instalação silenciosa (por usuário, com o PATH)' $result {
                     param($out) Test-Installed $installDir
@@ -685,7 +844,7 @@ try {
                 }
 
                 $gui = Join-Path $installDir "$AppName.exe"
-                $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput
+                $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput -AllowAppWindow
                 Assert-Smoke "$AppName.exe $AutotestFlag (instalado)" $result { param($out) $true }
 
                 $result = Invoke-SilentInstall $installDir (Join-Path $logs 'reinstalacao.log')
@@ -748,8 +907,10 @@ try {
     if ($SemInstalador) {
         Write-Host 'Instalador: não gerado (-SemInstalador).'
     } else {
-        Write-Host "Instalador: $InstallerPath"
-        Write-Host "Tamanho do instalador: $(Format-Size (Get-FolderSize $InstallerPath))"
+        Write-Host "Instalador: $InstallerOutputDir"
+        $parts = @(Get-InstallerParts)
+        $parts | ForEach-Object { Write-Host ('  {0,10}  {1}' -f (Format-Size $_.Length), $_.Name) }
+        Write-Host "Tamanho do instalador: $(Format-Size ($parts | Measure-Object Length -Sum).Sum)"
     }
     Write-Host 'Tempo por etapa (s):'
     $Timings | ForEach-Object { Write-Host ('  {0,6}  {1}' -f $_.Segundos, $_.Etapa) }

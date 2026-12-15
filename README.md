@@ -1,23 +1,87 @@
 # Separador de Voz e Legendas
 
+[![CI](https://github.com/PwSchwartz/separador-voz/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PwSchwartz/separador-voz/actions/workflows/ci.yml)
+
 Programa para Windows que recebe uma gravação de gameplay e gera:
 
 - `voz.wav` — só a fala dos personagens (separada com Demucs);
 - `fundo.wav` — música e efeitos, sem a fala;
 - `legenda.srt` — transcrição (Whisper/faster-whisper) com regras de legibilidade.
 
-Os arquivos são pensados para edição no Sony Vegas.
+Os arquivos são pensados para edição no Sony Vegas. Tudo roda no seu computador: nenhum
+vídeo ou áudio é enviado para a internet.
 
-Roteiro: v1 linha de comando · v2 interface gráfica e instalador · v3 tradução, diarização e
-revisão por LLM.
+![Janela do programa com um vídeo escolhido, pronta para processar](docs/captura.png)
+
+## Requisitos
+
+- Windows 10 ou 11, de 64 bits.
+- Cerca de 4,5 GB livres para o programa, mais os modelos de IA: de 0,5 a 3 GB, conforme a
+  precisão escolhida.
+- Internet no primeiro uso, para baixar os modelos. Depois disso, o programa funciona sem ela.
+- GPU NVIDIA opcional, com driver 580 ou mais novo. Sem ela, o programa usa a CPU, o que é
+  bem mais lento.
 
 ## Instalação
 
-Requer [uv](https://docs.astral.sh/uv/). O Python 3.11 é baixado automaticamente.
+1. Abra a página de [Releases](https://github.com/PwSchwartz/separador-voz/releases) e, na
+   versão mais nova, baixe **todos** os arquivos do instalador: o `.exe` e os `.bin`.
+2. Deixe todos na **mesma pasta**, sem mudar os nomes. O instalador vem em partes por causa
+   do limite de tamanho do GitHub e não funciona se faltar alguma.
+3. Abra o `.exe`. O instalador não tem assinatura digital, então o Windows pode mostrar
+   "O Windows protegeu o computador" (SmartScreen). Clique em **Mais informações** e em
+   **Executar assim mesmo**. Para conferir antes se o download está íntegro, compare o
+   SHA-256 publicado na Release com o resultado de `Get-FileHash <arquivo>` no PowerShell.
+
+A instalação é só para o seu usuário e não pede administrador. Para atualizar, instale a
+versão nova por cima. Depois de instalar, os arquivos baixados podem ser apagados.
+
+## Linha de comando
+
+O instalador oferece adicionar o comando `separador` ao PATH:
+
+```
+separador processar "minha gravação.mkv"
+separador hardware
+separador --ajuda
+```
+
+## Desenvolvimento
+
+Requer [uv](https://docs.astral.sh/uv/) (o Python 3.11 é baixado automaticamente) e, para os
+testes, uma build completa do FFmpeg no PATH (`winget install Gyan.FFmpeg`).
 
 ```
 uv sync
+uv run separador-gui
 ```
+
+Testes e verificações:
+
+```
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src tests
+```
+
+Sem GPU NVIDIA, use `uv run pytest -m "not gpu"`, como faz a integração contínua.
+
+Para gerar o programa e o instalador (precisa do
+[Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+`-SemInstalador` gera só a pasta do programa, e `-SemGPU` testa em máquinas sem GPU NVIDIA.
+
+Para publicar uma versão, mude o `APP_VERSION` em `src/separador/config.py` e a versão do
+`pyproject.toml`, rode `uv lock`, faça o commit e envie a tag `v<versão>`: o GitHub Actions
+gera o instalador, testa e cria a Release.
+
+Roteiro: v1 linha de comando · v2 interface gráfica e instalador · v3 tradução, diarização e
+revisão por LLM.
 
 ## Licença
 
@@ -26,12 +90,3 @@ Distribuído sob a [GNU General Public License versão 3 ou posterior](LICENSE)
 bibliotecas trazem o libx264 e o libx265 (GPL); por isso o conjunto segue a GPL. As
 licenças dos componentes de terceiros e o motivo em detalhe estão em
 [packaging/LICENCAS-TERCEIROS.txt](packaging/LICENCAS-TERCEIROS.txt).
-
-## Testes e verificações
-
-```
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
-```

@@ -25,13 +25,26 @@ htmlcov/
 # Mídia de teste (permitida apenas em tests/fixtures/)
 *.mp4
 *.mkv
+*.mov
+*.avi
 *.wav
+*.mp3
+*.flac
 !tests/fixtures/**/*.mp4
 !tests/fixtures/**/*.mkv
+!tests/fixtures/**/*.mov
+!tests/fixtures/**/*.avi
 !tests/fixtures/**/*.wav
+!tests/fixtures/**/*.mp3
+!tests/fixtures/**/*.flac
 
-# Saídas do programa
+# Saídas do programa, logs e preferências
 output/
+.trabalho/
+logs/
+*.log
+*.log.*
+preferencias.json*
 
 # Empacotamento (downloads do build.ps1)
 packaging/cache/

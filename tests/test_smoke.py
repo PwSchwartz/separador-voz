@@ -5,7 +5,7 @@ from separador import config
 
 
 def test_package_imports() -> None:
-    assert separador.__version__ == "2.0.0"
+    assert separador.__version__
 
 
 def test_app_name_exists() -> None:
