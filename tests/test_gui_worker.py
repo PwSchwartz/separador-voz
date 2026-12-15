@@ -1,5 +1,6 @@
 """Testes das threads da interface: sinais do PipelineWorker e da BackgroundTask."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -37,11 +38,16 @@ class Outcomes:
         return len(self.results) + len(self.errors) + self.cancelled
 
 
+# Os sinais emitidos na thread de trabalho são observados por conexões fixas (Outcomes,
+# TaskOutcome). O qtbot.waitSignal desconecta o sinal ao recebê-lo, e desconectar um
+# sinal enquanto outra thread o emite pode derrubar o PySide6.
+
+
 def run_worker(qtbot: QtBot, pipeline: FakePipeline, cancel: CancelToken | None = None) -> Outcomes:
     worker = PipelineWorker(pipeline, JOB, cancel or CancelToken())
     outcomes = Outcomes(worker)
-    with qtbot.waitSignal(worker.finished, timeout=TIMEOUT_MS):
-        worker.start()
+    worker.start()
+    worker.wait(TIMEOUT_MS)
     qtbot.waitUntil(lambda: outcomes.finals > 0, timeout=TIMEOUT_MS)
     return outcomes
 
@@ -85,10 +91,10 @@ def test_cancel_token_stops_the_job(qtbot: QtBot, after_cancel: SeparadorError |
     cancel = CancelToken()
     worker = PipelineWorker(pipeline, JOB, cancel)
     outcomes = Outcomes(worker)
-    with qtbot.waitSignal(worker.progressed, timeout=TIMEOUT_MS):
-        worker.start()
-    with qtbot.waitSignal(worker.finished, timeout=TIMEOUT_MS):
-        cancel.cancel()
+    worker.start()
+    qtbot.waitUntil(lambda: bool(outcomes.progress), timeout=TIMEOUT_MS)
+    cancel.cancel()
+    assert worker.wait(TIMEOUT_MS)
     qtbot.waitUntil(lambda: outcomes.finals > 0, timeout=TIMEOUT_MS)
     assert outcomes.cancelled == 1
     assert (outcomes.results, outcomes.errors) == ([], [])
@@ -100,12 +106,28 @@ def test_unexpected_error_keeps_type_and_message() -> None:
     assert error.detail == "ValueError: valor ruim"
 
 
+class TaskOutcome:
+    """Registra os sinais de uma BackgroundTask."""
+
+    def __init__(self, task: BackgroundTask) -> None:
+        self.values: list[object] = []
+        self.errors: list[object] = []
+        task.succeeded.connect(self.values.append)
+        task.failed.connect(self.errors.append)
+
+
+def run_task(qtbot: QtBot, action: Callable[[], object]) -> TaskOutcome:
+    task = BackgroundTask(action)
+    outcome = TaskOutcome(task)
+    task.start()
+    assert task.wait(TIMEOUT_MS)
+    qtbot.waitUntil(lambda: bool(outcome.values or outcome.errors), timeout=TIMEOUT_MS)
+    return outcome
+
+
 def test_background_task_emits_the_value(qtbot: QtBot) -> None:
-    task = BackgroundTask(lambda: 42)
-    with qtbot.waitSignal(task.succeeded, timeout=TIMEOUT_MS) as signal:
-        task.start()
-    task.wait()
-    assert signal.args == [42]
+    outcome = run_task(qtbot, lambda: 42)
+    assert (outcome.values, outcome.errors) == ([42], [])
 
 
 def test_background_task_emits_project_errors(qtbot: QtBot) -> None:
@@ -114,21 +136,14 @@ def test_background_task_emits_project_errors(qtbot: QtBot) -> None:
     def fail() -> object:
         raise error
 
-    task = BackgroundTask(fail)
-    with qtbot.waitSignal(task.failed, timeout=TIMEOUT_MS) as signal:
-        task.start()
-    task.wait()
-    assert signal.args == [error]
+    outcome = run_task(qtbot, fail)
+    assert (outcome.values, outcome.errors) == ([], [error])
 
 
 def test_background_task_wraps_unexpected_errors(qtbot: QtBot) -> None:
     def fail() -> object:
         raise OSError("disco cheio")
 
-    task = BackgroundTask(fail)
-    with qtbot.waitSignal(task.failed, timeout=TIMEOUT_MS) as signal:
-        task.start()
-    task.wait()
-    [error] = signal.args
+    [error] = run_task(qtbot, fail).errors
     assert isinstance(error, SeparadorError)
     assert error.detail == "OSError: disco cheio"

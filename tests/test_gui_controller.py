@@ -1,11 +1,15 @@
 """Testes do controller da interface: estado da tela → JobConfig, validação e trabalhos."""
 
+import gc
+import threading
+import weakref
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from pytestqt.qtbot import QtBot
 
 from separador.errors import InvalidInputError, SeparadorError
@@ -16,11 +20,13 @@ from separador.gui.controller import (
     Controller,
     ScreenState,
     build_job,
+    release_thread,
     steps_to_run,
     track_label,
     track_options,
     validation_problem,
 )
+from separador.gui.worker import BackgroundTask, PipelineWorker
 from separador.models import (
     Device,
     HardwareInfo,
@@ -331,3 +337,49 @@ def test_failure_is_forwarded(controller: Controller, pipeline: FakePipeline, qt
     qtbot.waitUntil(lambda: not controller.busy, timeout=TIMEOUT_MS)
     assert isinstance(signal.args[0], SeparadorError)
     assert signal.args[0].detail == "CUDA error 999"
+
+
+# --- Threads só são apagadas depois de terminar --------------------------------------
+
+
+def test_release_thread_waits_for_the_thread_to_end() -> None:
+    task = BackgroundTask(lambda: threading.Event().wait(0.2))
+    task.start()
+    release_thread(task)
+    assert task.isFinished()
+
+
+def test_finished_threads_are_not_running_when_released(
+    controller: Controller, pipeline: FakePipeline, qtbot: QtBot
+) -> None:
+    pipeline.mode = "wait"
+    controller.start(ScreenState(video=VIDEO))
+    worker = controller._worker
+    assert isinstance(worker, PipelineWorker)
+    finished_when_idle: list[bool] = []
+    controller.busy_changed.connect(lambda busy: finished_when_idle.append(worker.isFinished()))
+    pipeline.release.set()
+    qtbot.waitUntil(lambda: not controller.busy, timeout=TIMEOUT_MS)
+    assert finished_when_idle == [True]
+
+
+def test_releasing_the_controller_before_its_threads_is_safe(
+    media: FakeMedia, qapp: QCoreApplication
+) -> None:
+    """A thread não pode ser filha do controller (antes, isto derrubava o processo)."""
+    controller = Controller(
+        pipeline_factory=FakePipeline,
+        hardware_detector=lambda: HARDWARE,
+        device_chooser=fake_choose_device,
+        media_inspector=media,
+    )
+    controller.check_hardware()
+    controller.shutdown()  # a thread terminou; o `finished` ainda está na fila
+    alive = weakref.ref(controller)
+    del controller
+    gc.collect()
+    for _ in range(3):
+        QCoreApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert alive() is None

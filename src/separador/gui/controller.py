@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 from separador.cancellation import CancelToken
 from separador.errors import InvalidDataError, InvalidInputError
@@ -216,7 +216,7 @@ class Controller(QObject):
         if self._pipeline is None:
             self._pipeline = self._pipeline_factory()
         self._cancel = CancelToken()
-        worker = PipelineWorker(self._pipeline, job, self._cancel, self)
+        worker = PipelineWorker(self._pipeline, job, self._cancel)  # sem pai: ver release_thread
         worker.progressed.connect(self.progressed)
         worker.succeeded.connect(self.succeeded)
         worker.failed.connect(self.failed)
@@ -235,7 +235,7 @@ class Controller(QObject):
 
     def _on_worker_finished(self) -> None:
         if self._worker is not None:
-            self._worker.deleteLater()
+            release_thread(self._worker)
         self._worker = None
         self._cancel = None
         self.busy_changed.emit(False)
@@ -255,7 +255,7 @@ class Controller(QObject):
         on_success: Callable[[object], None],
         on_failure: Callable[[object], None],
     ) -> None:
-        task = BackgroundTask(action, self)
+        task = BackgroundTask(action)  # sem pai: ver release_thread
         task.succeeded.connect(on_success)
         task.failed.connect(on_failure)
         task.finished.connect(lambda: self._forget(task))
@@ -264,4 +264,19 @@ class Controller(QObject):
 
     def _forget(self, task: BackgroundTask) -> None:
         self._tasks.discard(task)
-        task.deleteLater()
+        release_thread(task)
+
+
+def release_thread(thread: QThread) -> None:
+    """Apaga a thread depois que ela termina de fato.
+
+    O sinal `finished` sai de dentro da thread, um instante antes de ela acabar;
+    apagar uma QThread ainda em execução derruba o programa, então espera antes
+    (o wait volta quase na hora).
+
+    As threads não têm o controller como pai: os closures ligados aos sinais delas
+    guardam o controller, e apagar a thread pode liberar o controller, que então
+    apagaria de novo a thread que já está sendo destruída.
+    """
+    thread.wait()
+    thread.deleteLater()
