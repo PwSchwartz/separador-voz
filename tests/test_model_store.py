@@ -2,7 +2,6 @@
 
 import errno
 import shutil
-import socket
 import threading
 import time
 from collections.abc import Callable
@@ -10,21 +9,22 @@ from pathlib import Path
 
 import pytest
 from huggingface_hub import constants, snapshot_download
+from huggingface_hub.errors import HfHubHTTPError
 
 from separador import config
 from separador.cancellation import CancelToken
+from separador.engines.model_cache import is_complete
 from separador.engines.model_catalog import ModelSource
 from separador.engines.model_store import HubModelStore
 from separador.errors import ModelDownloadError, ModelStorageError, ProcessingCancelled
 from separador.models import AiModel
-from tests.hub_cache import COMMIT, add_to_hub_cache, use_temporary_models_dir
-from tests.hub_server import FakeHubClient, remote_file
+from tests.hub_cache import COMMIT, add_to_hub_cache, pin, use_temporary_models_dir
+from tests.hub_server import FakeHubClient
 
 MODEL = AiModel("Modelo X", "motor", 1)
 OTHER = AiModel("Modelo Y", "motor", 1)
 REPO = "org/modelo-x"
 FILES = {
-    "README.md": b"nao faz parte do modelo",
     "model.bin": b"0123456789" * 10,
     "config.json": b"{}",
     "vocabulary.txt": b"a b c",
@@ -32,13 +32,8 @@ FILES = {
 SIZE = 100 + 2 + 5
 
 
-def source(model: AiModel, repo: str) -> ModelSource:
-    return ModelSource(
-        model, repo, ("config.json", "model.bin", "vocabulary.*"), ("config.json", "model.bin")
-    )
-
-
-CATALOG = (source(MODEL, REPO), source(OTHER, "org/modelo-y"))
+PIN = pin(REPO, FILES)
+CATALOG = (ModelSource(MODEL, PIN), ModelSource(OTHER, pin("org/modelo-y", FILES)))
 
 
 @pytest.fixture(autouse=True)
@@ -90,26 +85,37 @@ def test_nothing_downloaded_yet(store: HubModelStore) -> None:
 
 
 def test_model_downloaded_by_the_library_is_recognized(store: HubModelStore) -> None:
-    add_to_hub_cache(REPO, {"config.json": "{}"})
+    small = {name: content for name, content in FILES.items() if name != "model.bin"}
+    add_to_hub_cache(PIN, small)
     assert installed(store) == [False, False]  # faltam os pesos
-    add_to_hub_cache(REPO, {"model.bin": "pesos"})
+    add_to_hub_cache(PIN, {"model.bin": FILES["model.bin"]})
     assert installed(store) == [True, False]
-    assert store.status()[0].disk_bytes == 7 + len(COMMIT)
+    assert store.status()[0].disk_bytes == SIZE
+
+
+def test_other_revision_on_disk_is_replaced_by_the_pinned_one(
+    store: HubModelStore, client: FakeHubClient
+) -> None:
+    add_to_hub_cache(pin(REPO, FILES, revision="f" * 40), FILES)
+    assert installed(store) == [False, False]
+    download(store)
+    assert client.revisions == {(REPO, COMMIT)}
+    assert installed(store) == [True, False]
 
 
 def test_links_to_the_same_content_count_once(store: HubModelStore, cache: Path) -> None:
-    snapshot = add_to_hub_cache(REPO, {"config.json": "{}"})
+    snapshot = add_to_hub_cache(PIN, {**FILES, "model.bin": b""})
+    (snapshot / "model.bin").unlink()
     blob = cache / "blobs" / "abc"  # armazém comum do huggingface_hub, fora do repositório
     blob.parent.mkdir()
-    blob.write_bytes(b"x" * 50)
+    blob.write_bytes(FILES["model.bin"])
     try:
         (snapshot / "model.bin").symlink_to(blob)
     except OSError:
         pytest.xfail("este Windows não permite criar links simbólicos")
-    commit_file = len(COMMIT)
     assert installed(store)[0]
-    assert store.status()[0].disk_bytes == 50 + 2 + commit_file
-    assert store.disk_usage() == 50 + 2 + commit_file
+    assert store.status()[0].disk_bytes == SIZE
+    assert store.disk_usage() == SIZE
 
 
 # --- Download ----------------------------------------------------------------------------
@@ -160,18 +166,14 @@ def test_new_version_of_the_model_does_not_continue_the_old_download(
 ) -> None:
     cancel_at(store, 50)
     client.files["model.bin"] = b"9876543210" * 10
-    client.listed = tuple(
-        remote_file(name, content, name.endswith(".bin")) for name, content in client.files.items()
-    )
+    newer = ModelSource(MODEL, pin(REPO, client.files, revision="a" * 40))
     client.fetches.clear()
-    download(store)
+    download(HubModelStore(client, [newer], retry_seconds=0.0))
     assert ("model.bin", 0) in client.fetches
-    assert store.status()[0].disk_bytes == SIZE + len(COMMIT)
+    assert is_complete(newer.pin)
 
 
 def test_short_network_failures_are_retried(store: HubModelStore, client: FakeHubClient) -> None:
-    client.files = {"config.json": b"{}", "model.bin": FILES["model.bin"]}
-    client.listed = tuple(remote_file(n, c, n.endswith(".bin")) for n, c in client.files.items())
     # Mais falhas do que tentativas permitidas, mas cada uma depois de receber algo novo.
     failures = config.MODEL_DOWNLOAD_ATTEMPTS + 2
     client.fetch_errors = [ConnectionResetError(errno.ECONNRESET, "caiu")] * failures
@@ -206,16 +208,19 @@ def test_cancel_while_waiting_to_retry(client: FakeHubClient) -> None:
     assert time.monotonic() - started < 10
 
 
-def test_corrupted_file_is_discarded(store: HubModelStore, client: FakeHubClient) -> None:
-    good = client.files["model.bin"]
-    client.files["model.bin"] = good[:-1] + b"X"
+@pytest.mark.parametrize("name", ["model.bin", "config.json"])
+def test_file_different_from_the_pinned_one_is_discarded(
+    store: HubModelStore, client: FakeHubClient, name: str
+) -> None:
+    good = client.files[name]
+    client.files[name] = good[:-1] + b"X"  # mesmo tamanho, outro conteúdo
     with pytest.raises(ModelDownloadError, match="chegou com defeito"):
         download(store)
     assert installed(store) == [False, False]
-    client.files["model.bin"] = good
+    client.files[name] = good
     client.fetches.clear()
     download(store)
-    assert client.fetches == [("model.bin", 0)]  # recomeça do zero
+    assert client.fetches[0] == (name, 0)  # recomeça do zero
     assert installed(store)[0]
 
 
@@ -236,26 +241,18 @@ def test_disk_error_is_not_retried(store: HubModelStore, client: FakeHubClient) 
     assert len(client.fetches) == 1
 
 
-@pytest.mark.parametrize(
-    ("error", "message"),
-    [
-        (socket.gaierror(11001, "getaddrinfo failed"), "Sem conexão para baixar"),
-        (RuntimeError("500 Server Error"), "O servidor não entregou o modelo"),
-    ],
-)
-def test_listing_failures(
-    store: HubModelStore, client: FakeHubClient, error: Exception, message: str
-) -> None:
-    client.list_error = error
-    with pytest.raises(ModelDownloadError, match=message):
-        download(store)
+class NotFoundError(HfHubHTTPError):
+    """Resposta de erro do servidor, sem precisar montar a resposta HTTP."""
+
+    def __init__(self, message: str) -> None:
+        Exception.__init__(self, message)
 
 
-def test_repository_without_a_required_file(store: HubModelStore, client: FakeHubClient) -> None:
-    client.listed = tuple(file for file in client.listed if file.name != "model.bin")
-    with pytest.raises(ModelDownloadError, match="não entregou") as caught:
+def test_revision_gone_from_the_server(store: HubModelStore, client: FakeHubClient) -> None:
+    client.fail_before_data = True
+    client.fetch_errors = [NotFoundError("404 Client Error")] * config.MODEL_DOWNLOAD_ATTEMPTS
+    with pytest.raises(ModelDownloadError, match="O servidor não entregou o modelo Modelo X"):
         download(store)
-    assert "model.bin" in (caught.value.detail or "")
 
 
 def waiting_for(event: threading.Event) -> Callable[[], None]:

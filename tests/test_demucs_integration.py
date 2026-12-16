@@ -12,8 +12,10 @@ import soundfile as sf
 
 from separador import config
 from separador.cancellation import CancelToken
+from separador.engines.model_catalog import DEMUCS_SOURCE
 from separador.engines.separators.demucs import DemucsSeparator, StemModel, load_demucs_model
 from separador.models import Device
+from tests.hub_cache import ensure_downloaded
 
 pytestmark = pytest.mark.models
 
@@ -24,6 +26,7 @@ SECONDS = 10.0
 @pytest.fixture(scope="module")
 def demucs_model() -> StemModel:
     """Modelo real, carregado uma vez (e baixado para MODELS_DIR se ainda não estiver lá)."""
+    ensure_downloaded(DEMUCS_SOURCE)
     return load_demucs_model()
 
 

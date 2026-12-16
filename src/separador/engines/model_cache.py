@@ -1,14 +1,11 @@
 """Pasta onde os motores guardam os modelos baixados do Hugging Face Hub."""
 
 import logging
-import socket
-import urllib.error
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
 from pathlib import Path
 
 from separador import config
 from separador.errors import ModelDownloadError
+from separador.models import ModelPin
 
 logger = logging.getLogger(__name__)
 
@@ -17,13 +14,9 @@ OFFLINE_MESSAGE = (
     "Conecte-se à internet uma vez para concluir a instalação."
 )
 
-# Falhas de rede que aparecem na cadeia de exceções de um download (DNS, recusa, tempo
-# esgotado). O httpx do huggingface_hub as encadeia; o urllib do demucs as guarda em
-# URLError.reason. Um URLError por outro motivo (ex.: "unknown url type") não é falta de rede.
-_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
-    ConnectionError,
-    TimeoutError,
-    socket.gaierror,
+MISSING_MESSAGE = (
+    "O modelo {model} não está completo no disco. Baixe-o de novo em Configurações → Modelos… "
+    "ou com o comando: separador modelos baixar."
 )
 
 
@@ -62,59 +55,39 @@ def route_huggingface_logs() -> None:
             hf_logger.removeHandler(handler)
 
 
-def cached_hub_file(repo_id: str, filename: str) -> Path | None:
-    """Arquivo do repositório já baixado para o cache em MODELS_DIR (sem acessar a rede)."""
-    from huggingface_hub import try_to_load_from_cache
-
-    found = try_to_load_from_cache(repo_id, filename, cache_dir=str(huggingface_cache_dir()))
-    return Path(found) if isinstance(found, str) else None
+def repo_dir(pin: ModelPin) -> Path:
+    """Pasta do repositório no cache, com todas as revisões já baixadas."""
+    return huggingface_cache_dir() / f"models--{pin.repo_id.replace('/', '--')}"
 
 
-def are_cached(repo_id: str, filenames: Sequence[str]) -> bool:
-    """True se todos os arquivos do repositório já estão em MODELS_DIR (consulta só o disco)."""
-    return all(cached_hub_file(repo_id, name) is not None for name in filenames)
+def revision_dir(pin: ModelPin) -> Path:
+    """Pasta dos arquivos da revisão fixada (pode ainda não existir)."""
+    return repo_dir(pin) / "snapshots" / pin.revision
 
 
-@contextmanager
-def hub_offline(offline: bool) -> Iterator[None]:
-    """Com `offline`, o huggingface_hub usa só o disco durante o bloco.
+def is_complete(pin: ModelPin) -> bool:
+    """True se todos os arquivos da revisão fixada estão no disco, com o tamanho certo.
 
-    Mesmo com o modelo baixado, ele consulta o servidor a cada arquivo; sem internet,
-    cada consulta pode esperar o prazo inteiro.
+    O SHA-256 é conferido uma vez, ao baixar: calculá-lo a cada consulta leria gigabytes.
     """
-    from huggingface_hub import constants
-
-    previous = constants.HF_HUB_OFFLINE
-    constants.HF_HUB_OFFLINE = offline or previous
-    try:
-        yield
-    finally:
-        constants.HF_HUB_OFFLINE = previous
+    folder = revision_dir(pin)
+    return all(file_size(folder / file.name) == file.size for file in pin.files)
 
 
-def is_connection_error(exc: BaseException) -> bool:
-    """True se a falha (ou alguma causa encadeada a ela) for falta de conexão com a internet.
+def file_size(path: Path) -> int:
+    """Tamanho do arquivo, ou -1 se ele não existe."""
+    return path.stat().st_size if path.is_file() else -1
 
-    Inclui o LocalEntryNotFoundError do huggingface_hub: o modelo não está no cache e o
-    Hub não pôde ser consultado.
+
+def require_model_dir(model: str, pin: ModelPin) -> Path:
+    """Pasta com a revisão fixada completa, de onde o motor carrega o modelo.
+
+    Os motores não baixam nada: quem baixa, e confere, é a loja de modelos.
     """
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        if isinstance(current, (*_NETWORK_ERRORS, LocalEntryNotFoundError)):
-            return True
-        seen.add(id(current))
-        current = _next_in_chain(current)
-    return False
-
-
-def _next_in_chain(exc: BaseException) -> BaseException | None:
-    """Causa da falha: o motivo guardado no URLError ou a exceção encadeada."""
-    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
-        return exc.reason
-    return exc.__cause__ or exc.__context__
+    if not is_complete(pin):
+        detail = f"{pin.repo_id}, revisão {pin.revision}"
+        raise ModelDownloadError(MISSING_MESSAGE.format(model=model), detail)
+    return revision_dir(pin)
 
 
 def offline_error(model: str, exc: BaseException) -> ModelDownloadError:

@@ -12,9 +12,10 @@ Regras comuns a todos os motores:
   dispara essa volta. Depois de cada chamada, `last_device` diz o dispositivo
   efetivamente usado (CPU ou CUDA) e `last_fallback_reason` explica, em
   português, por que a GPU foi abandonada (None se não foi);
-- o pipeline baixa antes, pelo ModelStore, os modelos que faltam no disco. Se mesmo assim
-  o motor precisar baixar o seu e não houver conexão, lança ModelDownloadError (e não a
-  subclasse do método), sem tentar a CPU: o download não depende do dispositivo;
+- motores não baixam modelos: o pipeline baixa antes, pelo ModelStore, os que faltam no
+  disco, sempre na revisão fixada em config.py. Se mesmo assim o modelo não estiver
+  completo, o motor lança ModelDownloadError (e não a subclasse do método), sem tentar a
+  CPU: o problema não depende do dispositivo;
 - `release()` descarta o modelo carregado e devolve a memória (inclusive a da
   GPU); a próxima chamada carrega o modelo de novo. Chamar mais de uma vez, ou
   antes de qualquer uso, não tem efeito nem lança erro.

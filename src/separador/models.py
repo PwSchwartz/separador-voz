@@ -3,6 +3,7 @@
 Todos os tempos são em segundos (float).
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
@@ -312,6 +313,44 @@ class AiModel:
             raise InvalidDataError(
                 f"Modelo de IA: o tamanho deve ser positivo ({self.size_mb} MB)."
             )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFile:
+    """Arquivo de um modelo de IA: nome, tamanho exato e SHA-256 do conteúdo."""
+
+    name: str
+    size: int
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if not self.name.strip() or self.size <= 0:
+            raise InvalidDataError(f"Arquivo de modelo inválido: {self.name!r}, {self.size} bytes.")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise InvalidDataError(f"SHA-256 inválido para {self.name}: {self.sha256!r}.")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPin:
+    """Versão exata de um modelo: repositório, revisão (commit completo) e arquivos.
+
+    Nomes de ramo ou de tag não servem como revisão, porque podem mudar de lugar.
+    """
+
+    repo_id: str
+    revision: str
+    files: tuple[ModelFile, ...]
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[0-9a-f]{40}", self.revision):
+            raise InvalidDataError(f"Revisão inválida para {self.repo_id}: {self.revision!r}.")
+        if not self.files:
+            raise InvalidDataError(f"O modelo {self.repo_id} não tem arquivos.")
+
+    @property
+    def size(self) -> int:
+        """Bytes de todos os arquivos."""
+        return sum(file.size for file in self.files)
 
 
 @dataclass(frozen=True, slots=True)

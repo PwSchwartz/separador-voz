@@ -1,17 +1,17 @@
 """Testes unitários do motor faster-whisper com um modelo falso (sem baixar nada)."""
 
-import socket
+import dataclasses
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
-from huggingface_hub.errors import LocalEntryNotFoundError
 
 from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.base import Transcriber
+from separador.engines.model_catalog import WHISPER_SOURCES
 from separador.engines.transcribers import faster_whisper as fw
 from separador.engines.transcribers.faster_whisper import (
     FasterWhisperTranscriber,
@@ -25,7 +25,7 @@ from separador.errors import (
     TranscriptionError,
 )
 from separador.models import Device, Precision
-from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
+from tests.hub_cache import add_to_hub_cache, pin, use_temporary_models_dir
 
 AUDIO = Path("voz.wav")
 
@@ -441,11 +441,11 @@ def test_model_failure_becomes_transcription_error() -> None:
     assert info.value.detail == "ValueError: arquivo inválido"
 
 
-def test_model_load_failure_mentions_internet() -> None:
+def test_model_load_failure_suggests_a_new_download() -> None:
     factory = FakeFactory({}, error=OSError("sem conexão"))
     with pytest.raises(TranscriptionError) as info:
         run(FasterWhisperTranscriber(model_factory=factory))
-    assert "internet" in info.value.user_message
+    assert "baixe-os de novo" in info.value.user_message
     assert info.value.detail == "OSError: sem conexão"
 
 
@@ -495,45 +495,39 @@ def test_release_discards_models_and_next_call_reloads() -> None:
     assert len(factory.calls) == 2
 
 
-# --- Download do modelo na primeira vez -------------------------------------------------
-
-
-def whisper_files(with_weights: bool = True) -> dict[str, str]:
-    files = {"config.json": "{}", "tokenizer.json": "{}", "vocabulary.txt": "a"}
-    if with_weights:
-        files["model.bin"] = "pesos"
-    return files
+# --- Modelo fixado ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("device", [Device.CUDA, Device.CPU])
-def test_offline_first_download_is_a_clear_error_without_cpu_retry(device: Device) -> None:
-    offline = LocalEntryNotFoundError("cannot find the requested files in the local cache")
-    offline.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
-    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())}, errors={device: offline})
+def test_missing_model_is_a_clear_error_without_cpu_retry(device: Device) -> None:
+    missing = ModelDownloadError("O modelo Whisper medium não está completo no disco.")
+    factory = FakeFactory({Device.CPU: FakeModel(sample_segments())}, errors={device: missing})
     engine = FasterWhisperTranscriber(model_factory=factory)
     with pytest.raises(ModelDownloadError) as info:
         run(engine, device=device, precision=Precision.BALANCED)
-    assert info.value.user_message == (
-        "Sem conexão para baixar o modelo Whisper medium. "
-        "Conecte-se à internet uma vez para concluir a instalação."
-    )
+    assert info.value is missing
     assert [call[1] for call in factory.calls] == [device]  # a CPU não resolveria
     assert engine.last_fallback_reason is None
 
 
-def test_model_on_disk_is_loaded_without_asking_the_hub(
+def test_model_comes_from_the_pinned_revision(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     use_temporary_models_dir(monkeypatch, tmp_path)
-    offline: dict[str, bool] = {}
+    files = {"config.json": b"{}", "tokenizer.json": b"{}", "model.bin": b"pesos"}
+    pinned = pin(config.WHISPER_PINS[Precision.FAST].repo_id, files)
+    source = dataclasses.replace(WHISPER_SOURCES["small"], pin=pinned)
+    monkeypatch.setitem(WHISPER_SOURCES, "small", source)
+    loaded: list[str] = []
 
-    def fake_model(name: str, *, local_files_only: bool, **options: object) -> FakeModel:
-        offline[name] = local_files_only
+    def fake_model(path: str, **options: object) -> FakeModel:
+        loaded.append(path)
         return FakeModel([])
 
     monkeypatch.setattr("faster_whisper.WhisperModel", fake_model)
-    add_to_hub_cache("Systran/faster-whisper-small", whisper_files())
-    add_to_hub_cache("Systran/faster-whisper-medium", whisper_files(with_weights=False))
-    for name in ("small", "medium", "large-v3"):
-        fw.load_whisper_model(name, Device.CPU, "int8")
-    assert offline == {"small": True, "medium": False, "large-v3": False}
+    with pytest.raises(ModelDownloadError, match="Whisper small não está completo no disco"):
+        fw.load_whisper_model("small", Device.CPU, "int8")
+    assert loaded == []
+    folder = add_to_hub_cache(pinned, files)
+    fw.load_whisper_model("small", Device.CPU, "int8")
+    assert loaded == [str(folder)]  # uma pasta: a biblioteca não escolhe a versão

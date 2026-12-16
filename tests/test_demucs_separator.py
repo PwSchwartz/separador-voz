@@ -1,7 +1,6 @@
 """Testes unitários do motor Demucs com um modelo falso (sem baixar o modelo real)."""
 
-import socket
-import urllib.error
+import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -10,11 +9,11 @@ import numpy.typing as npt
 import pytest
 import soundfile as sf
 import torch
-from huggingface_hub import constants
 
 from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.base import Separator
+from separador.engines.model_catalog import DEMUCS_SOURCE
 from separador.engines.separators import demucs
 from separador.engines.separators.demucs import (
     ChunkSpan,
@@ -29,7 +28,7 @@ from separador.errors import (
     SeparationError,
 )
 from separador.models import Device
-from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
+from tests.hub_cache import add_to_hub_cache, pin, use_temporary_models_dir
 
 Audio = npt.NDArray[np.float32]
 
@@ -424,12 +423,12 @@ def test_model_failure_becomes_separation_error_and_cleans_up(tmp_path: Path) ->
     assert not (tmp_path / config.OUTPUT_BACKGROUND).exists()
 
 
-def test_model_load_failure_mentions_internet(tmp_path: Path) -> None:
+def test_model_load_failure_suggests_a_new_download(tmp_path: Path) -> None:
     loader = Loader(error=OSError("sem conexão"))
     audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
     with pytest.raises(SeparationError) as info:
         separator(loader).separate(audio_path, tmp_path, Device.CPU, ignore_progress, CancelToken())
-    assert "internet" in info.value.user_message
+    assert "baixe-os de novo" in info.value.user_message
     assert info.value.detail == "OSError: sem conexão"
 
 
@@ -494,38 +493,33 @@ def test_release_discards_model_and_next_call_reloads(
     assert loader.calls == 2
 
 
-# --- Download do modelo na primeira vez -------------------------------------------------
+# --- Modelo fixado ----------------------------------------------------------------------
 
 
-def test_offline_first_download_is_a_clear_error(tmp_path: Path) -> None:
-    offline = urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+def test_missing_model_is_a_clear_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    use_temporary_models_dir(monkeypatch, tmp_path)
     audio_path = write_input(tmp_path / "audio.wav", sine(1.0, 48000))
-    with pytest.raises(ModelDownloadError) as info:
-        separator(Loader(error=offline)).separate(
-            audio_path, tmp_path, Device.CUDA, ignore_progress, CancelToken()
-        )
-    assert info.value.user_message == (
-        "Sem conexão para baixar o modelo Demucs htdemucs. "
-        "Conecte-se à internet uma vez para concluir a instalação."
-    )
+    with pytest.raises(ModelDownloadError, match="Demucs htdemucs não está completo no disco"):
+        DemucsSeparator().separate(audio_path, tmp_path, Device.CPU, ignore_progress, CancelToken())
     assert not (tmp_path / config.OUTPUT_VOICE).exists()
 
 
-@pytest.mark.parametrize("on_disk", [True, False])
-def test_model_on_disk_is_loaded_without_asking_the_hub(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_disk: bool
+def test_weights_come_from_the_pinned_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     use_temporary_models_dir(monkeypatch, tmp_path)
-    if on_disk:
-        add_to_hub_cache(config.DEMUCS_REPO, dict.fromkeys(config.DEMUCS_FILES, "x"))
-    offline: list[bool] = []
+    files = {"htdemucs.yaml": b"models: ['abc']", "abc.safetensors": b"pesos"}
+    pinned = pin(config.DEMUCS_PIN.repo_id, files)
+    source = dataclasses.replace(DEMUCS_SOURCE, pin=pinned)
+    monkeypatch.setattr(demucs, "DEMUCS_SOURCE", source)
+    folder = add_to_hub_cache(pinned, files)
+    loaded: list[Path] = []
 
-    def fake_get_model(name: str) -> object:
-        offline.append(constants.HF_HUB_OFFLINE)
-        raise RuntimeError("basta saber como foi chamado")
+    def fake_load(path: Path) -> object:
+        loaded.append(path)
+        raise RuntimeError("basta saber o que foi carregado")
 
-    monkeypatch.setattr("demucs.pretrained.get_model", fake_get_model)
+    monkeypatch.setattr("demucs.hf.load_safetensors_model", fake_load)
     with pytest.raises(RuntimeError, match="basta"):
         demucs.load_demucs_model()
-    assert offline == [on_disk]
-    assert not constants.HF_HUB_OFFLINE  # volta ao normal, mesmo com erro
+    assert loaded == [folder / "abc.safetensors"]

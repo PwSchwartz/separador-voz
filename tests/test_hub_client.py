@@ -3,18 +3,17 @@
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from huggingface_hub import HfApi, constants
+from huggingface_hub import constants
 
 from separador import config
-from separador.engines.hub_client import HuggingFaceClient, RemoteFile
-from tests.hub_cache import COMMIT
-from tests.hub_server import HubServer, remote_file, running_server
+from separador.engines.hub_client import HuggingFaceClient, is_server_refusal
+from tests.hub_cache import COMMIT, pin
+from tests.hub_server import HubServer, running_server
 
 CONTENT = bytes(range(256)) * 40  # 10.240 bytes
-FILE = remote_file("model.bin", CONTENT)
+FILE = pin("org/modelo", {"model.bin": CONTENT}).files[0]
 
 
 class StopHereError(Exception):
@@ -81,21 +80,9 @@ def test_connection_check(server: HubServer, monkeypatch: pytest.MonkeyPatch) ->
     assert time.monotonic() - started < 4
 
 
-def test_listing_converts_the_hub_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    info = SimpleNamespace(
-        sha=COMMIT,
-        siblings=[
-            SimpleNamespace(rfilename="config.json", size=12, lfs=None),
-            SimpleNamespace(rfilename="model.bin", size=99, lfs=SimpleNamespace(sha256="abc")),
-        ],
-    )
-    monkeypatch.setattr(HfApi, "model_info", lambda *args, **kwargs: info)
-    listing = HuggingFaceClient().list_files("org/modelo")
-    assert listing.commit == COMMIT
-    assert listing.files == (
-        RemoteFile("config.json", 12, None),
-        RemoteFile("model.bin", 99, "abc"),
-    )
-    info.sha = None
-    with pytest.raises(ValueError, match="versão"):
-        HuggingFaceClient().list_files("org/modelo")
+def test_missing_revision_is_a_refusal_of_the_server(server: HubServer, tmp_path: Path) -> None:
+    server.files.clear()  # o repositório ou a revisão saiu do ar
+    with pytest.raises(Exception) as caught:  # noqa: B017 - o tipo é conferido abaixo
+        fetch(tmp_path / "parcial", [])
+    assert is_server_refusal(caught.value)
+    assert not is_server_refusal(ConnectionResetError("caiu"))

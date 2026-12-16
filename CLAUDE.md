@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 2.1.1 (passo 3.0.1). **Próximo passo:** 3.1 parte 2, tradução das legendas com o Hy-MT3 (a parte 1 foi só avaliação).
+**Versão atual:** 2.1.1 (passo 3.0.1). **Próximo passo:** 3.1 parte 2, tradução das legendas com o Hy-MT3 (a parte 1 foi só avaliação). A fixação dos modelos (Whisper e Demucs) já está na `main`, mas não foi publicada nem testada no app empacotado: rodar o `build.ps1` completo antes da próxima versão.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -49,7 +49,7 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
 - **Tradução:** só o Hy-MT3 (Apache-2.0), via llama.cpp, sempre direta, sem passar pelo inglês. 1.8B Q4 é o padrão; 7B Q4 é a "tradução natural" opcional.
   - Sem NLLB: a licença CC-BY-NC não combina com um app GPL que outros podem redistribuir.
   - Sem OPUS-MT: qualidade menor, e seria preciso converter e hospedar um modelo por par de idiomas.
-- **Modelos de tradução:** fixar a revisão e o SHA-256 no código, porque a licença pode mudar entre versões. Whisper e Demucs ainda não são fixados: usam a revisão atual do Hugging Face e o SHA-256 que ele informa.
+- **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. O Hy-MT3 entra do mesmo jeito. Trocar a revisão de um modelo exige conferir a licença.
 - **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano segue as regras gerais. Ver `subtitles/unspaced.py`.
 
 ### Materiais de teste (fora do repositório)

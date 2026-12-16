@@ -1,9 +1,9 @@
 """Motor de transcrição com o faster-whisper (Whisper sobre CTranslate2).
 
-O modelo é escolhido pela precisão (WHISPER_MODELS) e baixado para MODELS_DIR
-na primeira vez. Na GPU, as DLLs do CUDA 12 que o CTranslate2 exige são
-carregadas por cuda_libs. Qualquer falha da GPU (ao carregar ou ao rodar) faz a
-transcrição inteira ser refeita na CPU (int8).
+O modelo é escolhido pela precisão (WHISPER_MODELS) e carregado da revisão fixada em
+WHISPER_PINS, que a loja de modelos já baixou para MODELS_DIR. Na GPU, as DLLs do
+CUDA 12 que o CTranslate2 exige são carregadas por cuda_libs. Qualquer falha da GPU (ao
+carregar ou ao rodar) faz a transcrição inteira ser refeita na CPU (int8).
 
 O faster_whisper só é importado ao carregar o modelo (lazy), para não atrasar a
 abertura da CLI. Os testes injetam um modelo falso por `model_factory`.
@@ -20,13 +20,8 @@ from separador import config
 from separador.cancellation import CancelToken
 from separador.cuda_libs import preload_cuda12_libraries
 from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
-from separador.engines.model_cache import (
-    are_cached,
-    is_connection_error,
-    offline_error,
-    use_models_dir,
-)
-from separador.engines.model_catalog import whisper_display_name, whisper_repo
+from separador.engines.model_cache import require_model_dir, route_huggingface_logs
+from separador.engines.model_catalog import WHISPER_SOURCES
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranscriptionError
 from separador.models import (
     Device,
@@ -195,20 +190,20 @@ def to_segment(segment: WhisperSegmentLike) -> Segment | None:
 
 
 def load_whisper_model(model_name: str, device: Device, compute_type: str) -> WhisperModelLike:
-    """Carrega (e na primeira vez baixa para MODELS_DIR) um modelo do faster-whisper."""
-    use_models_dir()
+    """Carrega um modelo do faster-whisper da revisão fixada, já baixada em MODELS_DIR."""
+    source = WHISPER_SOURCES[model_name]
+    folder = require_model_dir(source.model.name, source.pin)
+    route_huggingface_logs()
     if device is Device.CUDA:
         preload_cuda12_libraries()
     from faster_whisper import WhisperModel
 
     logger.info("Carregando o modelo de transcrição %s (%s, %s)", model_name, device, compute_type)
     model: WhisperModelLike = WhisperModel(
-        model_name,
+        str(folder),  # uma pasta, e não o nome: assim a biblioteca não consulta a internet
         device=str(device),
         compute_type=compute_type,
         cpu_threads=config.WHISPER_CPU_THREADS,
-        # Com o modelo no disco, não consulta a internet (que demora muito sem conexão).
-        local_files_only=are_cached(whisper_repo(model_name), config.WHISPER_REQUIRED_FILES),
     )
     return model
 
@@ -337,12 +332,12 @@ class FasterWhisperTranscriber:
                 self._models[key] = self._model_factory(
                     model_name, device, compute_type_for(device)
                 )
+            except ModelDownloadError:
+                raise
             except Exception as exc:
-                if is_connection_error(exc):
-                    raise offline_error(whisper_display_name(model_name), exc) from exc
                 raise TranscriptionError(
-                    "Não foi possível carregar o modelo de transcrição. Na primeira vez ele é "
-                    "baixado da internet: verifique a conexão e tente de novo.",
+                    "Não foi possível carregar o modelo de transcrição. Se o problema continuar, "
+                    "apague os modelos em Configurações → Modelos… e baixe-os de novo.",
                     detail=f"{type(exc).__name__}: {exc}",
                 ) from exc
         return self._models[key]

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from separador.models import Device, Precision, StepName
+from separador.models import Device, ModelFile, ModelPin, Precision, StepName
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
@@ -58,31 +58,113 @@ WHISPER_MODELS: Final[dict[Precision, str]] = {
     Precision.BALANCED: "medium",
     Precision.MAX: "large-v3",
 }
-# Tamanho aproximado do download de cada modelo, em MB (o exato só o servidor informa).
-DEMUCS_DOWNLOAD_MB: Final[int] = 84
-WHISPER_DOWNLOAD_MB: Final[dict[Precision, int]] = {
-    Precision.FAST: 484,
-    Precision.BALANCED: 1530,
-    Precision.MAX: 3090,
-}
-# Repositórios no Hugging Face Hub e arquivos que os motores usam de cada um (conferidos
-# com os pacotes demucs e faster-whisper em tests/test_model_catalog.py).
-DEMUCS_REPO: Final[str] = "adefossez/HTDemucs"
-DEMUCS_FILES: Final[tuple[str, ...]] = ("htdemucs.yaml", "955717e8.safetensors")
-WHISPER_REPO_PREFIX: Final[str] = "Systran/faster-whisper-"  # + nome em WHISPER_MODELS
-WHISPER_FILE_PATTERNS: Final[tuple[str, ...]] = (
-    "config.json",
-    "preprocessor_config.json",
-    "model.bin",
-    "tokenizer.json",
-    "vocabulary.*",
+# Versão exata de cada modelo. O aplicativo só baixa e só carrega estes arquivos: uma
+# mudança no Hugging Face Hub não chega ao usuário sem passar por aqui. Para atualizar,
+# confira a licença da revisão nova e troque revisão, tamanhos e SHA-256 juntos. Os nomes
+# são conferidos com os pacotes demucs e faster-whisper em tests/test_model_catalog.py.
+DEMUCS_PIN: Final[ModelPin] = ModelPin(
+    "adefossez/HTDemucs",
+    "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003",
+    (
+        ModelFile(
+            "htdemucs.yaml",
+            21,
+            "239c445d0b14454d541ad8bd9bb271c9e536d267e8a4625208744cbb2e7bb66c",
+        ),
+        ModelFile(
+            "955717e8.safetensors",
+            84025440,
+            "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
+        ),
+    ),
 )
-# Sem estes o modelo não está completo (os demais variam de um modelo para outro).
-WHISPER_REQUIRED_FILES: Final[tuple[str, ...]] = ("config.json", "tokenizer.json", "model.bin")
+WHISPER_PINS: Final[dict[Precision, ModelPin]] = {
+    Precision.FAST: ModelPin(
+        "Systran/faster-whisper-small",
+        "536b0662742c02347bc0e980a01041f333bce120",
+        (
+            ModelFile(
+                "config.json",
+                2370,
+                "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+            ),
+            ModelFile(
+                "tokenizer.json",
+                2203239,
+                "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+            ),
+            ModelFile(
+                "vocabulary.txt",
+                459861,
+                "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+            ),
+            ModelFile(
+                "model.bin",
+                483546902,
+                "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+            ),
+        ),
+    ),
+    Precision.BALANCED: ModelPin(
+        "Systran/faster-whisper-medium",
+        "08e178d48790749d25932bbc082711ddcfdfbc4f",
+        (
+            ModelFile(
+                "config.json",
+                2257,
+                "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
+            ),
+            ModelFile(
+                "tokenizer.json",
+                2203239,
+                "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+            ),
+            ModelFile(
+                "vocabulary.txt",
+                459861,
+                "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+            ),
+            ModelFile(
+                "model.bin",
+                1527906378,
+                "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae",
+            ),
+        ),
+    ),
+    Precision.MAX: ModelPin(
+        "Systran/faster-whisper-large-v3",
+        "edaa852ec7e145841d8ffdb056a99866b5f0a478",
+        (
+            ModelFile(
+                "config.json",
+                2394,
+                "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
+            ),
+            ModelFile(
+                "preprocessor_config.json",
+                340,
+                "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+            ),
+            ModelFile(
+                "tokenizer.json",
+                2480617,
+                "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+            ),
+            ModelFile(
+                "vocabulary.json",
+                1068114,
+                "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+            ),
+            ModelFile(
+                "model.bin",
+                3087284237,
+                "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+            ),
+        ),
+    ),
+}
 # Verificação de conexão antes de baixar: passado este prazo, vale como "sem internet".
 MODEL_CONNECTION_TIMEOUT_SECONDS: Final[float] = 5.0
-# Consulta da lista de arquivos do modelo, já com a conexão verificada.
-MODEL_LISTING_TIMEOUT_SECONDS: Final[float] = 15.0
 # Bloco de leitura do download: define a frequência do progresso e do cancelamento.
 MODEL_DOWNLOAD_CHUNK_BYTES: Final[int] = 1024 * 1024
 # Tentativas seguidas sem receber nada novo antes de desistir, e a espera entre elas.
@@ -233,7 +315,7 @@ def third_party_notices_path() -> Path:
     return Path(__file__).resolve().parents[2] / "packaging" / THIRD_PARTY_NOTICES_FILENAME
 
 
-# Pesos dos modelos baixados (caches do Hugging Face Hub e do torch.hub apontam para cá).
+# Pesos dos modelos baixados (o cache do Hugging Face Hub aponta para cá).
 MODELS_DIR: Final[Path] = app_data_dir() / "models"
 
 # Separação (Demucs)

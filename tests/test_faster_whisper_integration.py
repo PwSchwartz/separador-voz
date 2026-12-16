@@ -14,15 +14,22 @@ import soundfile as sf
 from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.model_cache import huggingface_cache_dir
+from separador.engines.model_catalog import WHISPER_SOURCES
 from separador.engines.transcribers.faster_whisper import FasterWhisperTranscriber
 from separador.media.ffmpeg import find_ffmpeg
 from separador.models import Device, Precision, Transcript
+from tests.hub_cache import ensure_downloaded
 
 pytestmark = pytest.mark.models
 
 SENTENCE = "the quick brown fox jumps over the lazy dog"
 EXPECTED_WORDS = set(SENTENCE.split())
 LEADING_SILENCE_MS = 1000
+
+
+@pytest.fixture(scope="module", autouse=True)
+def whisper_small() -> None:
+    ensure_downloaded(WHISPER_SOURCES["small"])
 
 
 def ffmpeg_has_flite(ffmpeg: Path) -> bool:

@@ -1,6 +1,5 @@
 """Hub falso: um cliente em memória e um servidor HTTP local que aceita retomada."""
 
-import hashlib
 import re
 import threading
 from collections.abc import Callable, Iterator
@@ -8,13 +7,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from separador.engines.hub_client import RemoteFile, RepoListing
-from tests.hub_cache import COMMIT
-
-
-def remote_file(name: str, content: bytes, lfs: bool = True) -> RemoteFile:
-    digest = hashlib.sha256(content).hexdigest() if lfs else None
-    return RemoteFile(name, len(content), digest)
+from separador.models import ModelFile
 
 
 class FakeHubClient:
@@ -26,32 +19,27 @@ class FakeHubClient:
 
     def __init__(self, files: dict[str, bytes], chunk: int = 10) -> None:
         self.files = files
-        self.listed = tuple(remote_file(n, c, n.endswith(".bin")) for n, c in files.items())
         self.chunk = chunk
         self.connection: Callable[[], None] = lambda: None
-        self.list_error: Exception | None = None
         self.fetch_errors: list[Exception] = []
         self.fail_before_data = False
         self.fetches: list[tuple[str, int]] = []  # arquivo e ponto de partida
+        self.revisions: set[tuple[str, str]] = set()  # repositório e revisão pedidos
 
     def check_connection(self, timeout: float) -> None:
         self.connection()
 
-    def list_files(self, repo_id: str) -> RepoListing:
-        if self.list_error is not None:
-            raise self.list_error
-        return RepoListing(COMMIT, self.listed)
-
     def fetch(
         self,
         repo_id: str,
-        commit: str,
-        file: RemoteFile,
+        revision: str,
+        file: ModelFile,
         target: Path,
         on_bytes: Callable[[int], None],
     ) -> None:
         received = target.stat().st_size
         self.fetches.append((file.name, received))
+        self.revisions.add((repo_id, revision))
         error = self.fetch_errors.pop(0) if self.fetch_errors else None
         if error is not None and self.fail_before_data:
             raise error
@@ -74,7 +62,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802 - nome definido pelo http.server
-        content = self.server.files[self.path]
+        content = self.server.files.get(self.path)
+        if content is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         header = self.headers.get("Range")
         match = re.fullmatch(r"bytes=(\d+)-", header or "") if self.server.ranges else None
         start = int(match.group(1)) if match else 0

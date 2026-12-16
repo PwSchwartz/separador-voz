@@ -1,24 +1,21 @@
 """Testes da integração com o cache, o logging e os downloads do Hugging Face Hub."""
 
-import itertools
 import logging
-import socket
 import urllib.error
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from huggingface_hub.errors import LocalEntryNotFoundError
 
 from separador import config
 from separador.engines.model_cache import (
-    cached_hub_file,
-    is_connection_error,
+    is_complete,
     offline_error,
+    require_model_dir,
     route_huggingface_logs,
 )
 from separador.errors import ModelDownloadError
-from tests.hub_cache import add_to_hub_cache, use_temporary_models_dir
+from tests.hub_cache import add_to_hub_cache, pin, use_temporary_models_dir
 
 
 @pytest.fixture
@@ -51,68 +48,6 @@ def test_handler_installed_on_import_is_removed(hf_logger: logging.Logger) -> No
 # --- Download sem conexão e consulta ao cache ------------------------------------------
 
 
-def chained(*errors: BaseException) -> BaseException:
-    """Encadeia as exceções como `raise errors[i] from errors[i + 1]`."""
-    for outer, cause in itertools.pairwise(errors):
-        outer.__cause__ = cause
-    return errors[0]
-
-
-def implicit_context(outer: BaseException, inner: BaseException) -> BaseException:
-    """Exceção lançada durante o tratamento de outra (sem `from`)."""
-    outer.__context__ = inner
-    return outer
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")),
-        chained(RuntimeError("legado"), urllib.error.URLError(ConnectionRefusedError("recusada"))),
-        chained(
-            LocalEntryNotFoundError("cannot find the requested files"),
-            RuntimeError("ConnectError"),
-            socket.gaierror(11001, "getaddrinfo failed"),
-        ),
-        chained(RuntimeError("falha ao carregar"), ConnectionRefusedError("recusada")),
-        implicit_context(ValueError("depois"), TimeoutError("tempo esgotado")),
-        ConnectionResetError("conexão caiu"),
-    ],
-    ids=[
-        "demucs-dns",
-        "urllib-recusada",
-        "hub-sem-cache",
-        "recusada",
-        "timeout-implicito",
-        "reset",
-    ],
-)
-def test_connection_errors_are_recognized_anywhere_in_the_chain(error: BaseException) -> None:
-    assert is_connection_error(error)
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        urllib.error.URLError("unknown url type: https"),
-        chained(RuntimeError("falha"), urllib.error.URLError("unknown url type: https")),
-        OSError("disco cheio"),
-        PermissionError("acesso negado"),
-        chained(RuntimeError("falha"), ValueError("arquivo corrompido")),
-    ],
-    ids=["url-sem-https", "url-sem-https-encadeado", "oserror", "permissao", "cadeia-sem-rede"],
-)
-def test_other_failures_are_not_connection_errors(error: BaseException) -> None:
-    assert not is_connection_error(error)
-
-
-def test_cyclic_chain_does_not_loop_forever() -> None:
-    first, second = RuntimeError("a"), ValueError("b")
-    first.__cause__ = second
-    second.__context__ = first
-    assert not is_connection_error(first)
-
-
 def test_offline_error_message() -> None:
     error = offline_error("Whisper small", urllib.error.URLError("getaddrinfo failed"))
     assert isinstance(error, ModelDownloadError)
@@ -124,9 +59,29 @@ def test_offline_error_message() -> None:
     assert "URLError" in error.detail
 
 
-def test_cached_hub_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_only_the_pinned_revision_counts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     use_temporary_models_dir(monkeypatch, tmp_path)
-    assert cached_hub_file("org/modelo", "pesos.bin") is None
-    snapshot = add_to_hub_cache("org/modelo", {"pesos.bin": "x"})
-    assert cached_hub_file("org/modelo", "pesos.bin") == snapshot / "pesos.bin"
-    assert cached_hub_file("org/modelo", "outro.bin") is None
+    files = {"config.json": b"{}", "pesos.bin": b"12345"}
+    pinned = pin("org/modelo", files)
+    other = pin("org/modelo", files, revision="f" * 40)
+    add_to_hub_cache(other, files)  # a mesma coisa, mas de outra revisão
+    assert is_complete(other)
+    assert not is_complete(pinned)
+    folder = add_to_hub_cache(pinned, files)
+    assert is_complete(pinned)
+    assert require_model_dir("Modelo X", pinned) == folder
+
+
+@pytest.mark.parametrize("weights", [None, b"1234", b"123456"], ids=["falta", "menor", "maior"])
+def test_incomplete_model_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, weights: bytes | None
+) -> None:
+    use_temporary_models_dir(monkeypatch, tmp_path)
+    pinned = pin("org/modelo", {"config.json": b"{}", "pesos.bin": b"12345"})
+    add_to_hub_cache(pinned, {"config.json": b"{}"})
+    if weights is not None:
+        add_to_hub_cache(pinned, {"pesos.bin": weights})
+    assert not is_complete(pinned)
+    with pytest.raises(ModelDownloadError, match="Modelo X não está completo") as caught:
+        require_model_dir("Modelo X", pinned)
+    assert pinned.revision in (caught.value.detail or "")

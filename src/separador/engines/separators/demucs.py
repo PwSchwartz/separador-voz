@@ -5,7 +5,7 @@ que gravações de horas não precisem caber na memória. Trechos vizinhos se
 sobrepõem e são unidos com crossfade linear, o que esconde as emendas. Entre
 os trechos o motor informa o progresso e verifica o cancelamento.
 
-Do demucs usa-se apenas o modelo (pretrained.get_model e apply.apply_model);
+Do demucs usa-se apenas o modelo (hf.load_safetensors_model e apply.apply_model);
 leitura e gravação de áudio são feitas com soundfile e a reamostragem com julius.
 O torch é importado aqui, e não em módulos leves, para não atrasar a abertura da
 CLI: o registro (engines/defaults.py) só importa este módulo ao criar o motor.
@@ -24,19 +24,14 @@ import numpy as np
 import numpy.typing as npt
 import soundfile as sf
 import torch
+import yaml
 from julius.resample import resample_frac
 
 from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
-from separador.engines.model_cache import (
-    are_cached,
-    hub_offline,
-    is_connection_error,
-    offline_error,
-    use_models_dir,
-)
-from separador.engines.model_catalog import demucs_display_name
+from separador.engines.model_cache import require_model_dir
+from separador.engines.model_catalog import DEMUCS_SOURCE
 from separador.errors import (
     InvalidDataError,
     ModelDownloadError,
@@ -229,20 +224,22 @@ def _max_segment(model: Any) -> float:
     return float(limit)
 
 
-def load_demucs_model(name: str = config.DEMUCS_MODEL) -> StemModel:
-    """Carrega (e na primeira vez baixa para MODELS_DIR) o modelo pré-treinado."""
-    _use_models_dir()
-    from demucs.pretrained import get_model
+def load_demucs_model() -> StemModel:
+    """Carrega o modelo pré-treinado da revisão fixada, já baixada em MODELS_DIR.
 
-    logger.info("Carregando o modelo de separação %s", name)
-    with hub_offline(are_cached(config.DEMUCS_REPO, config.DEMUCS_FILES)):
-        return _DemucsModel(get_model(name))
+    Não usa o get_model do demucs: ele procura a versão mais recente do modelo e, se algo
+    falha, baixa outro arquivo de um servidor antigo, sem avisar.
+    """
+    from demucs.apply import BagOfModels
+    from demucs.hf import load_safetensors_model
 
-
-def _use_models_dir() -> None:
-    """Faz o Hugging Face Hub e o torch.hub (legado) guardarem os pesos em MODELS_DIR."""
-    use_models_dir()
-    torch.hub.set_dir(str(config.MODELS_DIR / "torch"))
+    folder = require_model_dir(DEMUCS_SOURCE.model.name, DEMUCS_SOURCE.pin)
+    logger.info("Carregando o modelo de separação %s", config.DEMUCS_MODEL)
+    bag = yaml.safe_load((folder / f"{config.DEMUCS_MODEL}.yaml").read_text(encoding="utf-8"))
+    models = [load_safetensors_model(folder / f"{name}.safetensors") for name in bag["models"]]
+    model = BagOfModels(models, bag.get("weights"), bag.get("segment"))
+    model.eval()
+    return _DemucsModel(model)
 
 
 # --- Motor -----------------------------------------------------------------------
@@ -311,12 +308,12 @@ class DemucsSeparator:
         if self._model is None:
             try:
                 self._model = self._model_loader()
+            except ModelDownloadError:
+                raise
             except Exception as exc:
-                if is_connection_error(exc):
-                    raise offline_error(demucs_display_name(), exc) from exc
                 raise SeparationError(
-                    "Não foi possível carregar o modelo de separação. Na primeira vez ele é "
-                    "baixado da internet: verifique a conexão e tente de novo.",
+                    "Não foi possível carregar o modelo de separação. Se o problema continuar, "
+                    "apague os modelos em Configurações → Modelos… e baixe-os de novo.",
                     detail=f"{type(exc).__name__}: {exc}",
                 ) from exc
         return self._model

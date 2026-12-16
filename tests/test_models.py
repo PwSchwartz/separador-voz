@@ -20,6 +20,8 @@ from separador.models import (
     JobConfig,
     JobResult,
     MediaInfo,
+    ModelFile,
+    ModelPin,
     ModelStatus,
     OutputSelection,
     Precision,
@@ -357,3 +359,34 @@ def test_progress_event_invalid(fraction: float) -> None:
         ProgressEvent(step=StepName.SEPARATE, fraction=fraction, overall=0.5, message="x")
     with pytest.raises(InvalidDataError):
         ProgressEvent(step=StepName.SEPARATE, fraction=0.5, overall=fraction, message="x")
+
+
+# --- Versão fixada dos modelos ----------------------------------------------------------
+
+SHA256 = "a" * 64
+REVISION = "b" * 40
+
+
+def test_model_pin_size() -> None:
+    files = (ModelFile("config.json", 2, SHA256), ModelFile("model.bin", 40, SHA256))
+    assert ModelPin("org/modelo", REVISION, files).size == 42
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "sha256"),
+    [("", 1, SHA256), ("a.bin", 0, SHA256), ("a.bin", 1, ""), ("a.bin", 1, "A" * 64)],
+)
+def test_model_file_invalid(name: str, size: int, sha256: str) -> None:
+    with pytest.raises(InvalidDataError):
+        ModelFile(name, size, sha256)
+
+
+@pytest.mark.parametrize("revision", ["main", "v1.0", REVISION[:7], ""])
+def test_model_pin_requires_the_full_commit(revision: str) -> None:
+    with pytest.raises(InvalidDataError, match="Revisão inválida"):
+        ModelPin("org/modelo", revision, (ModelFile("a.bin", 1, SHA256),))
+
+
+def test_model_pin_requires_files() -> None:
+    with pytest.raises(InvalidDataError, match="não tem arquivos"):
+        ModelPin("org/modelo", REVISION, ())
