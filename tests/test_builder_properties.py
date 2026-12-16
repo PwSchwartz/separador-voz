@@ -196,7 +196,7 @@ def test_unspaced_cue_invariants(
     transcript = make_transcript(segments, language)
     cues = build_cues(transcript, rules)
     applied = rules_for_language(rules, language)
-    assert applied.max_chars_per_line <= config.SUBTITLE_UNSPACED_MAX_CHARS[language]
+    assert applied.max_chars_per_line <= config.SUBTITLE_LANGUAGE_MAX_CHARS[language]
 
     # Todo o texto aparece, na mesma ordem, sem duplicar nem perder nada.
     spoken = "".join(word.text for word in transcript.words)

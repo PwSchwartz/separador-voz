@@ -89,7 +89,7 @@ def load_video(window: MainWindow, qtbot: QtBot, path: Path = VIDEO) -> None:
 
 
 def states(window: MainWindow) -> list[StepState]:
-    """Estados das etapas de sempre (a de baixar modelos está em test_gui_models.py)."""
+    """Estados das etapas de sempre (as outras duas têm testes próprios)."""
     others = (StepName.TRANSLATE, StepName.DOWNLOAD_MODELS)
     return [window.step_list.state(step) for step in StepName if step not in others]
 
@@ -106,8 +106,6 @@ def test_process_is_disabled_without_video(window: MainWindow) -> None:
     assert window.validation_hint.text() == "Escolha um vídeo."
     assert not window.video_details.isVisible()
     assert window.device_reason.text() == CHECKING_GPU
-    assert not window.translate_combo.isEnabled()
-    assert window.translate_combo.toolTip() == "Disponível numa próxima versão"
     assert window.windowTitle() == config.APP_NAME
 
 

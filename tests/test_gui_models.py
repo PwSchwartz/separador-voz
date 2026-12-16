@@ -18,12 +18,13 @@ from separador.gui.models_dialog import (
     DOWNLOAD_LABEL,
     PRECISION_READY_LABEL,
     READY_OFFLINE,
+    TRANSLATION_READY_OFFLINE,
     ModelsDialog,
 )
 from separador.gui.widgets import StepList, StepState
 from separador.model_manager import ModelManager
-from separador.models import AiModel, Precision, ProgressEvent, StepName
-from tests.fakes import DEMUCS, LARGE, MEDIUM, SMALL, FakeModelStore
+from separador.models import AiModel, Precision, ProgressEvent, StepName, TranslationQuality
+from tests.fakes import DEMUCS, HY_MT_SMALL, LARGE, MEDIUM, SMALL, FakeModelStore
 from tests.gui_fakes import HARDWARE, FakeDialogs, FakeMedia, FakePipeline, fake_choose_device
 
 TIMEOUT_MS = 10_000
@@ -99,13 +100,14 @@ def test_lists_models_and_disk_usage(open_screen: OpenScreen) -> None:
         "Baixado (484 MB)",
         "Não baixado (1,5 GB)",
         "Não baixado (3,1 GB)",
+        "Não baixado (1,3 GB)",
+        "Não baixado (5,1 GB)",
     ]
     assert screen.dialog.disk_label.text() == "Espaço em disco ocupado: 568 MB"
     assert screen.dialog.folder_label.text().replace("\u200b", "") == str(config.MODELS_DIR)
     assert screen.buttons() == [
         (PRECISION_READY_LABEL, False),
-        (DOWNLOAD_LABEL, True),
-        (DOWNLOAD_LABEL, True),
+        *[(DOWNLOAD_LABEL, True)] * 4,
     ]
     assert screen.dialog.delete_button.isEnabled()
     assert not screen.dialog.progress_bar.isVisible()
@@ -123,6 +125,16 @@ def test_precision_is_ready_only_with_the_separation_model_too(open_screen: Open
 
 
 # --- Baixar e cancelar ---------------------------------------------------------------------
+
+
+def test_translation_model_is_downloaded_alone(open_screen: OpenScreen) -> None:
+    screen = open_screen(FakeModelStore())
+    screen.dialog.download_buttons[TranslationQuality.STANDARD].click()
+    screen.wait_idle()
+    assert screen.store.downloads == [HY_MT_SMALL]
+    assert screen.dialog.message.text() == TRANSLATION_READY_OFFLINE
+    button = screen.dialog.download_buttons[TranslationQuality.STANDARD]
+    assert (button.text(), button.isEnabled()) == (PRECISION_READY_LABEL, False)
 
 
 def test_download_shows_progress_and_updates_the_list(

@@ -13,9 +13,23 @@ from separador.model_manager import (
     required_engines,
     status_text,
 )
-from separador.models import AiModel, DownloadProgress, ModelStatus, Precision
+from separador.models import (
+    AiModel,
+    DownloadProgress,
+    ModelStatus,
+    Precision,
+    TranslationQuality,
+)
 from separador.steps.download_models import download_message, run_download_models
-from tests.fakes import DEMUCS, LARGE, MEDIUM, SMALL, FakeModelStore
+from tests.fakes import (
+    DEMUCS,
+    HY_MT_LARGE,
+    HY_MT_SMALL,
+    LARGE,
+    MEDIUM,
+    SMALL,
+    FakeModelStore,
+)
 
 
 @pytest.mark.parametrize(
@@ -89,11 +103,14 @@ def test_download_message() -> None:
 
 def test_overview() -> None:
     overview = ModelManager(FakeModelStore([DEMUCS, SMALL])).overview()
-    assert [status.installed for status in overview.statuses] == [True, True, False, False]
+    assert [status.installed for status in overview.statuses] == [True, True, *[False] * 4]
     assert overview.disk_bytes == (84 + 484) * BYTES_PER_MB
     assert overview.folder == config.MODELS_DIR
     assert overview.missing_for(Precision.FAST) == ()
     assert overview.missing_for(Precision.MAX) == (LARGE,)
+    assert overview.missing_for(Precision.FAST, TranslationQuality.STANDARD) == (HY_MT_SMALL,)
+    assert overview.missing_for(None, TranslationQuality.NATURAL) == (HY_MT_LARGE,)
+    assert overview.missing_for(None) == ()
 
 
 def test_download_brings_everything_the_precision_needs() -> None:
@@ -102,6 +119,14 @@ def test_download_brings_everything_the_precision_needs() -> None:
     assert manager.download(Precision.FAST, lambda event: None, CancelToken()) == (DEMUCS, SMALL)
     assert manager.download(Precision.FAST, lambda event: None, CancelToken()) == ()
     assert store.downloads == [DEMUCS, SMALL]
+
+
+def test_download_of_a_translation_model_alone() -> None:
+    store = FakeModelStore()
+    quality = TranslationQuality.STANDARD
+    downloaded = ModelManager(store).download(None, lambda event: None, CancelToken(), quality)
+    assert downloaded == (HY_MT_SMALL,)
+    assert store.downloads == [HY_MT_SMALL]
 
 
 def test_offline_download() -> None:
@@ -124,3 +149,5 @@ def test_texts() -> None:
     assert status_text(ModelStatus(LARGE, False, 120_000_000)) == "Incompleto (120 MB de 3,1 GB)"
     assert model_usage(DEMUCS) == "Separação da voz (todas as precisões)"
     assert model_usage(LARGE) == "Transcrição na precisão máxima"
+    assert model_usage(HY_MT_SMALL) == "Tradução padrão das legendas"
+    assert model_usage(HY_MT_LARGE) == "Tradução natural das legendas (exige GPU com ≥ 7 GB)"

@@ -110,6 +110,7 @@ Name: "addtopath"; Description: "Adicionar a linha de comando ({#CliName}) ao PA
 ; arquivos que deixaram de existir não ficam misturados com a versão nova.
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\ffmpeg"
+Type: filesandordirs; Name: "{app}\llama"
 Type: filesandordirs; Name: "{app}\licencas"
 
 [Files]

@@ -13,11 +13,13 @@ from separador.models import (
     BytesCallback,
     Device,
     FractionCallback,
+    GlossaryTerm,
     ModelStatus,
     Precision,
     Segment,
     SeparationResult,
     Transcript,
+    TranslationQuality,
     Word,
 )
 
@@ -102,30 +104,44 @@ class FakeTranscriber(FakeEngine):
         return Transcript(language=language or "pt", segments=(segment,))
 
 
-class FakeTranslator:
-    """Prefixa cada texto com o idioma de destino, por exemplo "[en] olá"."""
+class FakeTranslator(FakeEngine):
+    """Prefixa cada texto com o idioma de destino, por exemplo "[en] olá".
 
-    name: str = "fake"
+    `answers` troca a tradução de textos escolhidos, e `requests` guarda o que foi pedido.
+    """
+
+    def __init__(self, fall_back: bool = False, answers: dict[str, str] | None = None) -> None:
+        super().__init__(fall_back)
+        self.answers = answers or {}
+        self.requests: list[tuple[str | None, str, TranslationQuality, Device]] = []
+        self.texts: list[str] = []
+        self.glossaries: list[tuple[GlossaryTerm, ...]] = []
 
     def translate(
         self,
         texts: Sequence[str],
-        source_language: str,
+        source_language: str | None,
         target_language: str,
+        quality: TranslationQuality,
+        device: Device,
+        on_progress: FractionCallback,
         cancel: CancelToken,
+        glossary: Sequence[GlossaryTerm] = (),
     ) -> list[str]:
-        result: list[str] = []
-        for text in texts:
-            cancel.raise_if_cancelled()
-            result.append(f"[{target_language}] {text}")
-        return result
+        self.requests.append((source_language, target_language, quality, device))
+        self.texts += texts
+        self.glossaries.append(tuple(glossary))
+        self._run(device, on_progress, cancel)
+        return [self.answers.get(text, f"[{target_language}] {text}") for text in texts]
 
 
 DEMUCS = AiModel("Demucs htdemucs", "demucs", 84)
 SMALL = AiModel("Whisper small", "faster-whisper", 484, Precision.FAST)
 MEDIUM = AiModel("Whisper medium", "faster-whisper", 1530, Precision.BALANCED)
 LARGE = AiModel("Whisper large-v3", "faster-whisper", 3090, Precision.MAX)
-MODELS = (DEMUCS, SMALL, MEDIUM, LARGE)
+HY_MT_SMALL = AiModel("Hy-MT3 1.8B", "hy-mt3", 1348, translation=TranslationQuality.STANDARD)
+HY_MT_LARGE = AiModel("Hy-MT3 7B", "hy-mt3", 5146, translation=TranslationQuality.NATURAL)
+MODELS = (DEMUCS, SMALL, MEDIUM, LARGE, HY_MT_SMALL, HY_MT_LARGE)
 DOWNLOAD_PARTS = 4
 
 

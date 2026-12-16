@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/AppData/Local/Separador de Voz e Legendas/models
-          key: modelos-htdemucs-whisper-small-v1 # a mesma do ci.yml
+          key: modelos-htdemucs-whisper-small-hy-mt3-1.8b-v1 # a mesma do ci.yml
 
       - name: Gerar e testar o app e o instalador
         shell: powershell

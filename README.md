@@ -6,7 +6,9 @@ Programa para Windows que recebe uma gravação de gameplay e gera:
 
 - `voz.wav` — só a fala dos personagens (separada com Demucs);
 - `fundo.wav` — música e efeitos, sem a fala;
-- `legenda.srt` — transcrição (Whisper/faster-whisper) com regras de legibilidade.
+- `legenda.srt` — transcrição (Whisper/faster-whisper) com regras de legibilidade;
+- `legenda.pt.srt`, `legenda.en.srt`... — a legenda traduzida (Hy-MT3), se você escolher um
+  idioma.
 
 Os arquivos são pensados para edição no Sony Vegas. Tudo roda no seu computador: nenhum
 vídeo ou áudio é enviado para a internet.
@@ -17,11 +19,11 @@ vídeo ou áudio é enviado para a internet.
 
 - Windows 10 ou 11, de 64 bits.
 - Cerca de 4,5 GB livres para o programa, mais os modelos de IA: de 0,5 a 3 GB, conforme a
-  precisão escolhida.
+  precisão escolhida, e mais 1,3 GB para traduzir (5,1 GB na tradução natural).
 - Internet no primeiro uso, para baixar os modelos. Depois disso, o programa funciona sem ela.
   Para deixar tudo pronto antes, use **Configurações → Modelos…** na janela do programa.
 - GPU NVIDIA opcional, com driver 580 ou mais novo. Sem ela, o programa usa a CPU, o que é
-  bem mais lento.
+  bem mais lento. A tradução natural só está disponível com GPU de 8 GB ou mais.
 
 ## Instalação
 
@@ -43,6 +45,8 @@ O instalador oferece adicionar o comando `separador` ao PATH:
 
 ```
 separador processar "minha gravação.mkv"
+separador processar "minha gravação.mkv" --traduzir pt
+separador traduzir legenda.srt --para pt
 separador hardware
 separador modelos
 separador modelos baixar --precisao maxima
@@ -52,6 +56,13 @@ separador --ajuda
 `separador modelos` mostra os modelos de IA baixados e o espaço que ocupam; com `baixar`,
 baixa os de uma precisão. Um download interrompido continua de onde parou.
 
+`separador traduzir` traduz uma legenda que já existe, como uma corrigida à mão, e grava
+`legenda.pt.srt` ao lado dela. Na janela do programa, isso está em **Configurações →
+Traduzir legenda existente…**. Os idiomas são português (`pt`), inglês (`en`), espanhol
+(`es`), japonês (`ja`), francês (`fr`), alemão (`de`), italiano (`it`), coreano (`ko`),
+chinês (`zh`) e russo (`ru`). `--traducao-natural` usa o modelo maior, mais lento e mais
+natural.
+
 ## Desenvolvimento
 
 Requer [uv](https://docs.astral.sh/uv/) (o Python 3.11 é baixado automaticamente) e, para os
@@ -59,8 +70,12 @@ testes, uma build completa do FFmpeg no PATH (`winget install Gyan.FFmpeg`).
 
 ```
 uv sync
+uv run python packaging/llama_cpp.py
 uv run separador-gui
 ```
+
+O segundo comando baixa o [llama.cpp](https://github.com/ggml-org/llama.cpp), que executa a
+tradução.
 
 Testes e verificações:
 

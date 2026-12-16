@@ -29,6 +29,13 @@ class Precision(StrEnum):
     MAX = auto()
 
 
+class TranslationQuality(StrEnum):
+    """Modelo da tradução: o padrão (rápido) ou o maior, de texto mais natural."""
+
+    STANDARD = auto()
+    NATURAL = auto()
+
+
 class StepName(StrEnum):
     """Etapas do pipeline, na ordem em que são executadas."""
 
@@ -232,6 +239,26 @@ class SubtitleRules:
 
 
 @dataclass(frozen=True, slots=True)
+class GlossaryTerm:
+    """Termo com tradução fixa; `target` igual a `source` mantém o termo como está."""
+
+    source: str
+    target: str
+
+    def __post_init__(self) -> None:
+        if not self.source.strip() or not self.target.strip():
+            raise InvalidDataError("Glossário: o termo e a tradução não podem ser vazios.")
+
+
+@dataclass(frozen=True, slots=True)
+class TranslatedSubtitles:
+    """Legenda traduzida; `untranslated` conta as frases que ficaram no idioma original."""
+
+    cues: tuple[Cue, ...]
+    untranslated: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class OutputSelection:
     """Quais arquivos de saída o usuário quer gerar."""
 
@@ -255,7 +282,8 @@ class JobConfig:
     output_dir: Path
     audio_track: int | None = None
     source_language: str | None = None
-    target_language: str | None = None
+    target_language: str | None = None  # None = não traduzir
+    translation_quality: TranslationQuality = TranslationQuality.STANDARD
     precision: Precision = Precision.BALANCED
     device: Device = Device.AUTO
     outputs: OutputSelection = field(default_factory=OutputSelection)
@@ -283,6 +311,17 @@ class JobResult:
     warnings: tuple[str, ...]
     step_seconds: dict[StepName, float]
 
+    @property
+    def files(self) -> tuple[Path, ...]:
+        """Os arquivos gerados, na ordem em que são mostrados ao usuário."""
+        paths = (
+            self.voice_path,
+            self.background_path,
+            self.subtitle_path,
+            self.translated_subtitle_path,
+        )
+        return tuple(path for path in paths if path is not None)
+
 
 @dataclass(frozen=True, slots=True)
 class ExportedFiles:
@@ -291,20 +330,23 @@ class ExportedFiles:
     voice_path: Path | None
     background_path: Path | None
     subtitle_path: Path | None
+    translated_subtitle_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class AiModel:
     """Modelo de IA que o aplicativo baixa da internet e guarda no disco.
 
-    `engine` é o nome do motor que o usa (o do registro de motores) e `precision` a
-    precisão a que ele corresponde; None se serve para todas.
+    `engine` é o nome do motor que o usa (o do registro de motores). `precision` é a
+    precisão e `translation` a qualidade de tradução a que ele corresponde; None se serve
+    para todas, ou se não é um modelo de tradução.
     """
 
     name: str  # nome mostrado ao usuário, por exemplo "Whisper small"
     engine: str
     size_mb: int  # tamanho aproximado do download
     precision: Precision | None = None
+    translation: TranslationQuality | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -388,6 +430,30 @@ class DownloadProgress:
             )
         if not 0 <= self.fraction <= 1:
             raise InvalidDataError(f"Download: a fração deve estar entre 0 e 1 ({self.fraction}).")
+
+
+@dataclass(frozen=True, slots=True)
+class SubtitleTranslationJob:
+    """Pedido para traduzir um arquivo de legenda que já existe."""
+
+    input_path: Path
+    target_language: str
+    source_language: str | None = None  # None = descobrir pelo texto
+    quality: TranslationQuality = TranslationQuality.STANDARD
+    device: Device = Device.AUTO
+    subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
+
+
+@dataclass(frozen=True, slots=True)
+class SubtitleTranslationResult:
+    """Resultado da tradução de um arquivo; `output_path` None se ela foi pulada."""
+
+    output_path: Path | None
+    source_language: str | None
+    cue_count: int
+    elapsed_seconds: float
+    device_used: Device
+    warnings: tuple[str, ...]
 
 
 # Bytes já recebidos e total de bytes de um modelo.

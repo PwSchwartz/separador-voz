@@ -5,12 +5,19 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from separador.models import Device, ModelFile, ModelPin, Precision, StepName
+from separador.models import (
+    Device,
+    ModelFile,
+    ModelPin,
+    Precision,
+    StepName,
+    TranslationQuality,
+)
 
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "2.1.1"
+APP_VERSION: Final[str] = "3.0.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -163,6 +170,35 @@ WHISPER_PINS: Final[dict[Precision, ModelPin]] = {
         ),
     ),
 }
+# Tradução: Hy-MT3 em GGUF Q4, dos repositórios oficiais da Tencent (Apache-2.0).
+HY_MT_PINS: Final[dict[TranslationQuality, ModelPin]] = {
+    TranslationQuality.STANDARD: ModelPin(
+        "tencent/Hy-MT3-1.8B-GGUF",
+        "02969629feae5b30a9c084179517a5de188f8862",
+        (
+            ModelFile(
+                "Hy-MT3-1.8B-Q4_K_M.gguf",
+                1348432160,
+                "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+            ),
+        ),
+    ),
+    TranslationQuality.NATURAL: ModelPin(
+        "tencent/Hy-MT3-7B-GGUF",
+        "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+        (
+            ModelFile(
+                "Hy-MT3-7B-Q4_K_M.gguf",
+                5145531232,
+                "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+            ),
+        ),
+    ),
+}
+HY_MT_MODELS: Final[dict[TranslationQuality, str]] = {
+    TranslationQuality.STANDARD: "Hy-MT3 1.8B",
+    TranslationQuality.NATURAL: "Hy-MT3 7B",
+}
 # Verificação de conexão antes de baixar: passado este prazo, vale como "sem internet".
 MODEL_CONNECTION_TIMEOUT_SECONDS: Final[float] = 5.0
 # Bloco de leitura do download: define a frequência do progresso e do cancelamento.
@@ -176,6 +212,20 @@ MIN_VRAM_GB: Final[dict[Precision, float]] = {
     Precision.FAST: 2.0,
     Precision.BALANCED: 4.0,
     Precision.MAX: 6.0,
+}
+# VRAM total mínima para traduzir na GPU. O pico medido foi de 2,1 GB no modelo padrão e de
+# 6,3 GB no natural; a folga é para o Windows e os outros programas.
+TRANSLATION_MIN_VRAM_GB: Final[dict[TranslationQuality, float]] = {
+    TranslationQuality.STANDARD: 3.0,
+    TranslationQuality.NATURAL: 7.0,
+}
+NATURAL_TRANSLATION_LABEL: Final[str] = (
+    "Tradução natural (mais lenta, exige GPU com ≥ "
+    f"{TRANSLATION_MIN_VRAM_GB[TranslationQuality.NATURAL]:.0f} GB)"
+)
+TRANSLATION_QUALITY_LABELS: Final[dict[TranslationQuality, str]] = {
+    TranslationQuality.STANDARD: "padrão",
+    TranslationQuality.NATURAL: "natural",
 }
 PRECISION_LABELS: Final[dict[Precision, str]] = {
     Precision.FAST: "rápida",
@@ -191,7 +241,8 @@ OUTPUT_VOICE: Final[str] = "voz.wav"
 OUTPUT_BACKGROUND: Final[str] = "fundo.wav"
 OUTPUT_SUBTITLES: Final[str] = "legenda.srt"
 
-# Idiomas da fala oferecidos na interface gráfica (código do Whisper → nome).
+# Idiomas da fala oferecidos na interface gráfica (código do Whisper → nome). São também os
+# idiomas para os quais a legenda pode ser traduzida.
 SPOKEN_LANGUAGES: Final[dict[str, str]] = {
     "pt": "Português",
     "en": "Inglês",
@@ -223,14 +274,15 @@ PREFERENCES_SAVE_DELAY_MS: Final[int] = 500
 # Motores usados por padrão (nomes do registro em engines/defaults.py).
 DEFAULT_SEPARATOR: Final[str] = "demucs"
 DEFAULT_TRANSCRIBER: Final[str] = "faster-whisper"
+DEFAULT_TRANSLATOR: Final[str] = "hy-mt3"
 # Peso de cada etapa no progresso geral. O pipeline normaliza os pesos das etapas que
-# vão rodar (sem legenda, por exemplo, transcrever e montar ficam de fora). A tradução
-# ganha peso no passo 3.1.
+# vão rodar (sem legenda, por exemplo, transcrever e montar ficam de fora).
 STEP_WEIGHTS: Final[dict[StepName, float]] = {
     StepName.EXTRACT_AUDIO: 0.05,
     StepName.SEPARATE: 0.35,
     StepName.TRANSCRIBE: 0.50,
     StepName.BUILD_SUBTITLES: 0.05,
+    StepName.TRANSLATE: 0.15,
     StepName.EXPORT: 0.05,
 }
 # Peso do download por GB a baixar, na escala de STEP_WEIGHTS (o resto do trabalho com
@@ -286,9 +338,9 @@ EXIT_PARTIAL: Final[int] = 3  # vários vídeos, e ao menos um falhou
 EXIT_CANCELLED: Final[int] = 130  # Ctrl+C (convenção: 128 + SIGINT)
 
 
-def translated_subtitles_filename(language: str) -> str:
+def translated_subtitles_filename(language: str, original: str = OUTPUT_SUBTITLES) -> str:
     """Nome do arquivo da legenda traduzida, por exemplo "legenda.en.srt"."""
-    base = Path(OUTPUT_SUBTITLES)
+    base = Path(original)
     return f"{base.stem}.{language}{base.suffix}"
 
 
@@ -313,6 +365,11 @@ def third_party_notices_path() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / THIRD_PARTY_NOTICES_FILENAME
     return Path(__file__).resolve().parents[2] / "packaging" / THIRD_PARTY_NOTICES_FILENAME
+
+
+def development_llama_dir() -> Path:
+    """Onde packaging/llama_cpp.py deixa o llama.cpp no código-fonte do projeto."""
+    return Path(__file__).resolve().parents[2] / "packaging" / "cache" / LLAMA_BUNDLED_DIRNAME
 
 
 # Pesos dos modelos baixados (o cache do Hugging Face Hub aponta para cá).
@@ -410,25 +467,34 @@ SUBTITLE_CUT_BALANCE_WEIGHT: Final[float] = 2.0
 # capacidade): sem como equilibrar, prefere aproveitar o bloco.
 SUBTITLE_CUT_FILL_WEIGHT: Final[float] = 1.0
 # Idiomas escritos sem espaços entre as palavras (código do Whisper): as palavras são
-# juntadas direto, as linhas quebram entre caracteres e valem os limites abaixo. O coreano
-# usa espaços e segue as regras gerais.
+# juntadas direto e as linhas quebram entre caracteres. O coreano usa espaços e quebra entre
+# palavras, como os idiomas latinos.
 LANGUAGES_WITHOUT_SPACES: Final[frozenset[str]] = frozenset({"ja", "zh"})
-# Máximo de caracteres por linha nesses idiomas. Um caractere ocupa a largura de dois
-# latinos e diz bem mais, por isso o limite é bem menor que os 42 do alfabeto latino. São os
-# valores dos guias de legendas da Netflix: 13 para japonês e 16 para chinês simplificado.
-# O máximo escolhido pelo usuário só vale se for menor.
-SUBTITLE_UNSPACED_MAX_CHARS: Final[dict[str, int]] = {"ja": 13, "zh": 16}
-SUBTITLE_UNSPACED_LIMITS_HINT: Final[str] = (
-    "No máximo "
-    + " e ".join(
+# Máximo de caracteres por linha nos idiomas com limite próprio. Um caractere deles ocupa a
+# largura de dois latinos e diz bem mais, por isso o limite é bem menor que os 42 do alfabeto
+# latino. São os valores dos guias de legendas da Netflix: 13 para japonês, 16 para chinês
+# simplificado e 16 para coreano. O máximo escolhido pelo usuário só vale se for menor.
+SUBTITLE_LANGUAGE_MAX_CHARS: Final[dict[str, int]] = {"ja": 13, "zh": 16, "ko": 16}
+
+
+def _language_limits_hint() -> str:
+    """Por exemplo: "No máximo 13 em japonês, 16 em chinês e 16 em coreano."."""
+    limits = [
         f"{limit} em {SPOKEN_LANGUAGES[language].lower()}"
-        for language, limit in SUBTITLE_UNSPACED_MAX_CHARS.items()
-    )
-    + "."
-)
-# Velocidade de leitura nesses idiomas, em caracteres por segundo: 9 no guia da Netflix para
-# chinês; 4 é o valor usual em legendas japonesas. Só estende o bloco quando há espaço.
-SUBTITLE_UNSPACED_MAX_CHARS_PER_SECOND: Final[dict[str, float]] = {"ja": 4.0, "zh": 9.0}
+        for language, limit in SUBTITLE_LANGUAGE_MAX_CHARS.items()
+    ]
+    return f"No máximo {', '.join(limits[:-1])} e {limits[-1]}."
+
+
+SUBTITLE_LANGUAGE_LIMITS_HINT: Final[str] = _language_limits_hint()
+# Velocidade de leitura nesses idiomas, em caracteres por segundo: 9 e 12 nos guias da Netflix
+# para chinês e coreano; 4 é o valor usual em legendas japonesas. Só estende o bloco quando há
+# espaço.
+SUBTITLE_LANGUAGE_MAX_CHARS_PER_SECOND: Final[dict[str, float]] = {
+    "ja": 4.0,
+    "zh": 9.0,
+    "ko": 12.0,
+}
 # Largura de letras latinas, números e espaços, contada em caracteres de largura inteira.
 SUBTITLE_HALF_WIDTH: Final[float] = 0.5
 # Equivalente a SUBTITLE_WRAP_BALANCE_TOLERANCE para as linhas curtas desses idiomas.
@@ -450,6 +516,60 @@ SUBTITLE_SMALL_KANA: Final[frozenset[str]] = frozenset(
 )
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
+
+# Tradução: junção dos blocos em frases
+# Silêncio (segundos) entre dois blocos que separa frases mesmo sem pontuação final.
+TRANSLATION_SENTENCE_GAP_SECONDS: Final[float] = 2.0
+# Uma "frase" sem pontuação final é cortada, entre blocos, ao passar deste tamanho.
+TRANSLATION_MAX_SENTENCE_CHARS: Final[int] = 400
+# Abreviações cujo ponto não encerra a frase (em minúsculas).
+TRANSLATION_ABBREVIATIONS: Final[frozenset[str]] = frozenset(
+    {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "sr.", "sra.", "srta.", "dra.", "prof."}
+)
+# Travessões que abrem a fala de cada pessoa num bloco de diálogo.
+SUBTITLE_DIALOGUE_DASHES: Final[tuple[str, ...]] = ("-", "–", "—")
+
+# Tradução: divisão da frase traduzida entre os blocos originais. Cada divisão possível recebe
+# um custo, e vence a menor. A distância é quanto o corte se afasta da proporção do texto
+# original, em frações do tamanho médio de um pedaço, ao quadrado.
+TRANSLATION_CUT_DISTANCE_WEIGHT: Final[float] = 4.0
+TRANSLATION_CUT_SENTENCE_BONUS: Final[float] = 0.6  # corte depois de . ? ! …
+TRANSLATION_CUT_CLAUSE_BONUS: Final[float] = 0.4  # corte depois de , ; :
+TRANSLATION_CUT_WEAK_PENALTY: Final[float] = 0.5  # pedaço terminado em palavra fraca
+TRANSLATION_CUT_OVERFLOW_PENALTY: Final[float] = 3.0  # pedaço que não cabe no bloco
+TRANSLATION_CUT_EMPTY_PENALTY: Final[float] = 100.0  # bloco sem texto: só se faltar palavra
+
+# Tradução: Hy-MT3 pelo llama-server (llama.cpp)
+# Nomes dos idiomas de destino no pedido ao modelo, em inglês (o formato da ficha dele).
+HY_MT_LANGUAGE_NAMES: Final[dict[str, str]] = {
+    "pt": "Brazilian Portuguese",
+    "en": "English",
+    "es": "Spanish",
+    "ja": "Japanese",
+    "fr": "French",
+    "de": "German",
+    "it": "Italian",
+    "ko": "Korean",
+    "zh": "Simplified Chinese",
+    "ru": "Russian",
+}
+# 0: a tradução mais provável. Com pedidos simultâneos, uma palavra ainda pode variar.
+HY_MT_TEMPERATURE: Final[float] = 0.0
+HY_MT_REPEAT_PENALTY: Final[float] = 1.05  # da ficha do modelo
+HY_MT_MAX_OUTPUT_TOKENS: Final[int] = 1024
+# Frases traduzidas ao mesmo tempo, e o contexto (pedido + resposta) de cada uma, em tokens.
+HY_MT_PARALLEL_REQUESTS: Final[int] = 4
+HY_MT_CONTEXT_TOKENS: Final[int] = 2048
+LLAMA_SERVER_NAME: Final[str] = "llama-server"
+LLAMA_DIR_ENV_VAR: Final[str] = "SEPARADOR_LLAMA_DIR"
+LLAMA_BUNDLED_DIRNAME: Final[str] = "llama"  # pasta ao lado do .exe
+LLAMA_HOST: Final[str] = "127.0.0.1"
+# Prazo para o modelo carregar (a primeira leitura de um arquivo de 5 GB pode demorar).
+LLAMA_START_TIMEOUT_SECONDS: Final[float] = 300.0
+# Prazo de uma frase: o modelo maior, na CPU de um PC lento, leva bem menos que isto.
+LLAMA_REQUEST_TIMEOUT_SECONDS: Final[float] = 600.0
+LLAMA_POLL_SECONDS: Final[float] = 0.1
+LLAMA_OUTPUT_TAIL_LINES: Final[int] = 30
 
 # Bibliotecas CUDA 12 do CTranslate2 no Windows (wheel nvidia-cublas-cu12), na ordem
 # de carregamento: cublasLt antes do cublas, que depende dele.

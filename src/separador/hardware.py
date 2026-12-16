@@ -19,7 +19,14 @@ from types import ModuleType
 
 from separador import config
 from separador.errors import InvalidDataError
-from separador.models import Device, DeviceDecision, GpuInfo, HardwareInfo, Precision
+from separador.models import (
+    Device,
+    DeviceDecision,
+    GpuInfo,
+    HardwareInfo,
+    Precision,
+    TranslationQuality,
+)
 from separador.processes import creation_flags
 
 logger = logging.getLogger(__name__)
@@ -174,6 +181,45 @@ def _gpu_problem(gpu: GpuInfo | None, precision: Precision) -> str | None:
     if torch_problem is not None:
         return f"A GPU {gpu.name} foi encontrada, mas {torch_problem}"
     return None
+
+
+# --- Tradução ---------------------------------------------------------------------
+
+
+def choose_translation_device(
+    requested: Device, quality: TranslationQuality, hardware: HardwareInfo
+) -> DeviceDecision:
+    """Decide entre CPU e CUDA para traduzir; nunca lança erro.
+
+    É uma decisão à parte de choose_device: o modelo é outro, com outra exigência de VRAM,
+    e não usa o PyTorch, cuja incompatibilidade com a placa não atrapalha aqui.
+    """
+    if requested is Device.CPU:
+        return DeviceDecision(device=Device.CPU, gpu=None, reason="Escolhido pelo usuário.")
+    gpu = hardware.best_gpu
+    required = config.TRANSLATION_MIN_VRAM_GB[quality]
+    if gpu is None:
+        reason = "Nenhuma GPU NVIDIA foi encontrada."
+    elif gpu.total_vram_gb < required:
+        reason = (
+            f"A GPU {gpu.name} tem {gpu.total_vram_gb:.1f} GB de VRAM, e a tradução "
+            f"{config.TRANSLATION_QUALITY_LABELS[quality]} precisa de pelo menos {required:.0f} GB."
+        )
+    else:
+        reason = f"Usando a GPU {gpu.name} ({gpu.total_vram_gb:.1f} GB de VRAM)."
+        return DeviceDecision(device=Device.CUDA, gpu=gpu, reason=reason)
+    return DeviceDecision(device=Device.CPU, gpu=None, reason=reason)
+
+
+def natural_translation_problem(requested: Device, hardware: HardwareInfo) -> str | None:
+    """Por que a "tradução natural" não está disponível, ou None se está.
+
+    Na CPU o modelo maior até funciona, mas é lento demais para ser oferecido.
+    """
+    if requested is Device.CPU:
+        return "A tradução natural exige a GPU, e o processamento está na CPU."
+    decision = choose_translation_device(requested, TranslationQuality.NATURAL, hardware)
+    return None if decision.device is Device.CUDA else decision.reason
 
 
 # --- Compatibilidade do PyTorch com a GPU -----------------------------------------

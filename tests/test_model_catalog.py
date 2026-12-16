@@ -10,26 +10,34 @@ from separador import config
 from separador.engines.model_catalog import (
     CATALOG,
     DEMUCS_ENGINE,
+    HY_MT_ENGINE,
+    HY_MT_SOURCES,
     WHISPER_ENGINE,
     WHISPER_SOURCES,
 )
 from separador.engines.separators.demucs import DemucsSeparator
 from separador.engines.transcribers.faster_whisper import FasterWhisperTranscriber
-from separador.models import Precision
+from separador.engines.translators.hy_mt import HyMtTranslator
+from separador.models import Precision, TranslationQuality
 
 
 def test_engine_names_match_the_registered_engines() -> None:
     assert DemucsSeparator.name == DEMUCS_ENGINE == config.DEFAULT_SEPARATOR
     assert FasterWhisperTranscriber.name == WHISPER_ENGINE == config.DEFAULT_TRANSCRIBER
+    assert HyMtTranslator.name == HY_MT_ENGINE == config.DEFAULT_TRANSLATOR
 
 
-def test_one_separation_model_and_one_transcription_model_per_precision() -> None:
-    assert [source.model.precision for source in CATALOG] == [None, *Precision]
+def test_one_model_per_precision_and_per_translation_quality() -> None:
+    assert [source.model.precision for source in CATALOG] == [None, *Precision, None, None]
+    assert [source.model.translation for source in CATALOG[4:]] == list(TranslationQuality)
+    assert all(source.model.translation is None for source in CATALOG[:4])
     assert [source.model.name for source in CATALOG] == [
         "Demucs htdemucs",
         "Whisper small",
         "Whisper medium",
         "Whisper large-v3",
+        "Hy-MT3 1.8B",
+        "Hy-MT3 7B",
     ]
 
 
@@ -61,4 +69,15 @@ def test_each_precision_uses_its_own_whisper_pin() -> None:
 
 
 def test_download_sizes_come_from_the_pins() -> None:
-    assert [source.model.size_mb for source in CATALOG] == [84, 486, 1531, 3091]
+    assert [source.model.size_mb for source in CATALOG] == [84, 486, 1531, 3091, 1348, 5146]
+
+
+@pytest.mark.parametrize("quality", list(TranslationQuality))
+def test_translation_models_are_single_gguf_files_from_tencent(
+    quality: TranslationQuality,
+) -> None:
+    pin = HY_MT_SOURCES[quality].pin
+    assert pin is config.HY_MT_PINS[quality]
+    assert pin.repo_id.startswith("tencent/Hy-MT3-")
+    [file] = pin.files
+    assert file.name.endswith("-Q4_K_M.gguf")

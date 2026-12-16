@@ -31,10 +31,12 @@ from separador.models import (
     BytesCallback,
     Device,
     FractionCallback,
+    GlossaryTerm,
     ModelStatus,
     Precision,
     SeparationResult,
     Transcript,
+    TranslationQuality,
 )
 
 
@@ -103,25 +105,39 @@ class Transcriber(Protocol):
 
 
 class Translator(Protocol):
-    """Traduz textos curtos (as linhas de legenda) entre idiomas."""
+    """Traduz textos curtos (as frases da legenda) entre idiomas."""
 
     name: str
+    last_device: Device | None
+    last_fallback_reason: str | None
 
     def translate(
         self,
         texts: Sequence[str],
-        source_language: str,
+        source_language: str | None,
         target_language: str,
+        quality: TranslationQuality,
+        device: Device,
+        on_progress: FractionCallback,
         cancel: CancelToken,
+        glossary: Sequence[GlossaryTerm] = (),
     ) -> list[str]:
-        """Traduz cada texto de `source_language` para `target_language`.
+        """Traduz cada texto de `source_language` para `target_language`, sem pivô.
+
+        `source_language` None quer dizer desconhecido; `quality` escolhe o modelo, e
+        `glossary` traz os termos que têm tradução fixa ou devem ser mantidos.
 
         Devolve uma lista com a mesma quantidade de itens e na mesma ordem de
-        `texts`: o item i é a tradução de texts[i].
+        `texts`: o item i é a tradução de texts[i], ou "" se o modelo não conseguiu
+        traduzir esse texto (uma frase ruim não derruba a legenda inteira).
 
         Lança TranslationError em caso de falha e ProcessingCancelled se o
         cancelamento for pedido.
         """
+        ...
+
+    def release(self) -> None:
+        """Libera o modelo e a memória que ele ocupa (pode ser chamado várias vezes)."""
         ...
 
 

@@ -12,6 +12,7 @@ from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from separador import config
-from separador.models import StepName
+from separador.models import StepName, TranslationQuality
 
 
 def set_style_property(widget: QWidget, name: str, value: object) -> None:
@@ -175,6 +176,63 @@ class SegmentedChoice(QWidget):
         return button
 
 
+class NaturalTranslationChoice(QWidget):
+    """Caixa "Tradução natural", com o motivo embaixo quando ela não está disponível.
+
+    A escolha do usuário (`wanted_quality`) é lembrada mesmo com a caixa desabilitada, que
+    aparece desmarcada: o que vale agora é `quality`.
+    """
+
+    changed = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self.check = QCheckBox(config.NATURAL_TRANSLATION_LABEL)
+        self.reason = secondary_label()
+        self.reason.setVisible(False)
+        layout.addWidget(self.check)
+        layout.addWidget(self.reason)
+        self._wanted = False
+        self._allowed = True
+        self.check.clicked.connect(self._on_clicked)
+
+    def set_wanted(self, wanted: bool) -> None:
+        """Escolha vinda das preferências (não emite `changed`)."""
+        self._wanted = wanted
+        self.check.setChecked(wanted and self._allowed)
+
+    def set_availability(self, enabled: bool, problem: str | None, checking: bool = False) -> None:
+        """`problem` é o motivo de não estar disponível.
+
+        `checking` diz que o hardware ainda está sendo verificado: a escolha vale, e quem
+        confere é o pipeline.
+        """
+        self._allowed = problem is None or checking
+        self.check.setEnabled(enabled and problem is None)
+        self.check.setChecked(self._wanted and self._allowed)
+        self.reason.setText(problem or "")
+        self.reason.setVisible(problem is not None)
+
+    def quality(self) -> TranslationQuality:
+        """Qualidade a usar agora."""
+        return _quality(self._wanted and self._allowed)
+
+    def wanted_quality(self) -> TranslationQuality:
+        """Qualidade escolhida pelo usuário, mesmo que não esteja disponível."""
+        return _quality(self._wanted)
+
+    def _on_clicked(self, checked: bool) -> None:
+        self._wanted = checked
+        self.changed.emit()
+
+
+def _quality(natural: bool) -> TranslationQuality:
+    return TranslationQuality.NATURAL if natural else TranslationQuality.STANDARD
+
+
 class StepState(StrEnum):
     """Estado de uma etapa no cartão de progresso."""
 
@@ -193,6 +251,7 @@ STEP_TITLES: dict[StepName, str] = {
     StepName.SEPARATE: "Separar voz e fundo",
     StepName.TRANSCRIBE: "Transcrever a fala",
     StepName.BUILD_SUBTITLES: "Montar as legendas",
+    StepName.TRANSLATE: "Traduzir a legenda",
     StepName.EXPORT: "Gravar os arquivos",
 }
 STEP_ICONS: dict[StepState, str] = {

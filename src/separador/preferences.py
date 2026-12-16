@@ -18,7 +18,13 @@ from typing import Any, TypeVar
 
 from separador import config
 from separador.errors import InvalidDataError, PreferencesError
-from separador.models import Device, OutputSelection, Precision, SubtitleRules
+from separador.models import (
+    Device,
+    OutputSelection,
+    Precision,
+    SubtitleRules,
+    TranslationQuality,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,8 @@ class UserPreferences:
     precision: Precision = Precision.BALANCED
     device: Device = Device.AUTO
     source_language: str | None = None  # None = detectar automaticamente
+    target_language: str | None = None  # None = não traduzir
+    translation_quality: TranslationQuality = TranslationQuality.STANDARD
     outputs: OutputSelection = field(default_factory=OutputSelection)
     max_chars_per_line: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -151,6 +159,10 @@ def preferences_from_dict(data: Mapping[str, Any]) -> UserPreferences:
         precision=reader.read("precision", _enum(Precision), defaults.precision),
         device=reader.read("device", _enum(Device), defaults.device),
         source_language=reader.read("source_language", _optional(_language), None),
+        target_language=reader.read("target_language", _optional(_language), None),
+        translation_quality=reader.read(
+            "translation_quality", _enum(TranslationQuality), defaults.translation_quality
+        ),
         outputs=reader.read("outputs", _outputs, defaults.outputs),
         max_chars_per_line=reader.read(
             "max_chars_per_line", _max_chars_per_line, defaults.max_chars_per_line
@@ -272,6 +284,8 @@ def preferences_to_dict(prefs: UserPreferences) -> RawPreferences:
         "precision": prefs.precision.value,
         "device": prefs.device.value,
         "source_language": prefs.source_language,
+        "target_language": prefs.target_language,
+        "translation_quality": prefs.translation_quality.value,
         "outputs": {
             "voice": prefs.outputs.voice,
             "background": prefs.outputs.background,

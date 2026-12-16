@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QWidget
 from separador.cancellation import CancelToken
 from separador.errors import ProcessingCancelled, SeparadorError
 from separador.gui.dialogs import Dialogs
+from separador.gui.translate_dialog import TranslateOptions
 from separador.model_manager import ModelManager
 from separador.models import (
     AudioTrack,
@@ -22,7 +23,10 @@ from separador.models import (
     ProgressCallback,
     ProgressEvent,
     StepName,
+    SubtitleTranslationJob,
+    SubtitleTranslationResult,
 )
+from separador.translation_job import SubtitleTranslationRunner
 
 WAIT_TIMEOUT = 10.0  # segundos; evita travar a suíte se um teste der errado
 GPU = GpuInfo(0, "GPU de teste", 8.0, 7.5, "999.99")
@@ -38,11 +42,12 @@ PROGRESS = (
 
 def make_result(job: JobConfig, warnings: tuple[str, ...] = ()) -> JobResult:
     folder = job.output_dir / job.input_path.stem
+    target = job.target_language
     return JobResult(
         voice_path=folder / "voz.wav" if job.outputs.voice else None,
         background_path=folder / "fundo.wav" if job.outputs.background else None,
         subtitle_path=folder / "legenda.srt" if job.outputs.subtitles else None,
-        translated_subtitle_path=None,
+        translated_subtitle_path=folder / f"legenda.{target}.srt" if target else None,
         detected_language="en",
         elapsed_seconds=7.29,
         output_folder=folder,
@@ -107,6 +112,31 @@ class FakePipeline:
         return make_result(job, self.warnings)
 
 
+class FakeSubtitleTranslator:
+    """Tradução de .srt falsa; `mode` escolhe o desfecho, como no FakePipeline."""
+
+    def __init__(self, mode: str = "ok") -> None:
+        self.mode = mode
+        self.jobs: list[SubtitleTranslationJob] = []
+        self.warnings: tuple[str, ...] = ()
+
+    def run(
+        self, job: SubtitleTranslationJob, on_progress: ProgressCallback, cancel: CancelToken
+    ) -> SubtitleTranslationResult:
+        self.jobs.append(job)
+        on_progress(ProgressEvent(StepName.TRANSLATE, 0.5, 0.5, "Traduzindo a legenda…"))
+        if self.mode == "fail":
+            raise SeparadorError("Não foi possível traduzir.", "detalhe")
+        while self.mode == "wait" and not cancel.is_cancelled:
+            threading.Event().wait(0.01)
+        cancel.raise_if_cancelled()
+        output = job.input_path.with_suffix(f".{job.target_language}.srt")
+        skipped = self.mode == "skip"
+        return SubtitleTranslationResult(
+            None if skipped else output, "en", 2, 3.0, Device.CUDA, self.warnings
+        )
+
+
 class FakeMedia:
     """Leitura de vídeo falsa: devolve `infos[path]` ou lança o erro de `errors[path]`.
 
@@ -145,6 +175,9 @@ class FakeDialogs(Dialogs):
         self.opened: list[Path] = []
         self.about_notices: list[Path | None] = []
         self.models_shown = 0
+        self.subtitle: Path | None = None
+        self.subtitle_starts: list[Path | None] = []
+        self.translate_options: list[TranslateOptions] = []
         self.confirm_delete = True
         self.delete_questions: list[str] = []
 
@@ -175,6 +208,19 @@ class FakeDialogs(Dialogs):
 
     def show_models(self, parent: QWidget, manager: ModelManager, log_path: Path | None) -> None:
         self.models_shown += 1
+
+    def choose_subtitle(self, parent: QWidget, start: Path | None) -> Path | None:
+        self.subtitle_starts.append(start)
+        return self.subtitle
+
+    def show_translate(
+        self,
+        parent: QWidget,
+        translator: SubtitleTranslationRunner,
+        options: TranslateOptions,
+        log_path: Path | None,
+    ) -> None:
+        self.translate_options.append(options)
 
     def confirm_delete_models(self, parent: QWidget, size: str) -> bool:
         self.delete_questions.append(size)

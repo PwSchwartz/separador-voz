@@ -32,8 +32,8 @@ Componentes de terceiros
 
 Este aplicativo inclui software de terceiros, distribuído sob as licenças abaixo.
 Os textos completos estão na pasta "licencas", ao lado deste arquivo (uma subpasta
-por pacote Python, com a versão incluída, além de LGPL-3.0.txt e
-Python-LICENSE.txt), em "ffmpeg\LICENSE.txt" e, para a GPL versão 3, em
+por pacote Python, com a versão incluída, além de LGPL-3.0.txt,
+Python-LICENSE.txt, llama.cpp-LICENSES.txt e Hy-MT3-LICENSE.txt), em "ffmpeg\LICENSE.txt" e, para a GPL versão 3, em
 "LICENSE.txt".
 
 Bibliotecas sob a LGPL são DLLs ou módulos separados, que podem ser trocados por
@@ -80,6 +80,23 @@ CTranslate2 (pacote ctranslate2)
     Licença: MIT. Copyright (c) OpenNMT. https://github.com/OpenNMT/CTranslate2
     Inclui o cuDNN 9 (cudnn64_9.dll, licença da NVIDIA) e o Intel OpenMP
     (libiomp5md.dll, Intel Simplified Software License).
+
+llama.cpp b13335 (pasta "llama": llama-server.exe e DLLs; executa a tradução)
+    Licença: MIT. Copyright (c) 2023-2026 The ggml authors.
+    Build oficial "win-vulkan-x64" do projeto, da qual são incluídos só os arquivos
+    necessários. Inclui cpp-httplib, nlohmann/json e rotate-bits (MIT), BoringSSL,
+    Shaderc e SPIRV-Tools (Apache-2.0), LLVM OpenMP (libomp.dll, Apache-2.0 com
+    exceções do LLVM), Wuffs (MIT ou Apache-2.0), xxHash (BSD-2-Clause), miniaudio,
+    subprocess.h, SHA-1 de Steve Reid e SHA-256 de Igor Pavlov (domínio público).
+    Os textos estão em licencas\llama.cpp-LICENSES.txt.
+    Código-fonte: https://github.com/ggml-org/llama.cpp (tag b13335)
+
+Hy-MT3 (modelos de tradução 1.8B e 7B, em GGUF Q4_K_M)
+    Licença: Apache-2.0. Copyright (C) 2026 Tencent. All rights reserved.
+    "Tencent is pleased to support the community by making Tencent Hy-MT3
+    available." O texto completo está em licencas\Hy-MT3-LICENSE.txt.
+    Os modelos não vêm incluídos e não são modificados: são baixados do Hugging Face
+    (tencent/Hy-MT3-1.8B-GGUF e tencent/Hy-MT3-7B-GGUF) quando a tradução é usada.
 
 NVIDIA cuBLAS 12 (pacote nvidia-cublas-cu12; pasta _internal\nvidia\cublas\bin)
     Licença: NVIDIA (proprietária), que permite redistribuir estas bibliotecas

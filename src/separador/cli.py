@@ -33,7 +33,7 @@ from separador import config
 from separador.cancellation import CancelToken
 from separador.errors import InvalidDataError, ProcessingCancelled, SeparadorError
 from separador.formatting import format_bytes
-from separador.hardware import choose_device, detect_hardware
+from separador.hardware import choose_device, detect_hardware, natural_translation_problem
 from separador.logging_setup import configure_logging
 from separador.model_manager import (
     ModelManager,
@@ -53,6 +53,9 @@ from separador.models import (
     Precision,
     ProgressEvent,
     SubtitleRules,
+    SubtitleTranslationJob,
+    SubtitleTranslationResult,
+    TranslationQuality,
 )
 from separador.pipeline import (
     REPORTED_TO_CALLER,
@@ -62,6 +65,7 @@ from separador.pipeline import (
     inspect_media,
 )
 from separador.steps.download_models import download_message
+from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +90,8 @@ use_utf8_output()
 pipeline_factory: Callable[[], PipelineRunner] = Pipeline
 # O mesmo para os modelos baixados (`separador modelos`).
 model_manager_factory: Callable[[], ModelManager] = ModelManager
+# E para a tradução de um .srt (`separador traduzir`).
+subtitle_translator_factory: Callable[[], SubtitleTranslationRunner] = SubtitleTranslator
 
 
 class PrecisionOption(StrEnum):
@@ -104,8 +110,34 @@ class DeviceOption(StrEnum):
     CPU = "cpu"
 
 
+class TranslationOption(StrEnum):
+    """Valores aceitos em --traducao."""
+
+    STANDARD = "padrao"
+    NATURAL = "natural"
+
+
 DEVICE_LABELS: dict[Device, str] = {Device.CUDA: "GPU (CUDA)", Device.CPU: "CPU"}
 _DEFAULT_RULES = SubtitleRules()
+# Nomes usuais de variantes → o código usado aqui.
+_LANGUAGE_ALIASES = {"pt-br": "pt", "zh-cn": "zh", "zh-hans": "zh"}
+_LANGUAGE_CODES = ", ".join(config.SPOKEN_LANGUAGES)
+_NATURAL_HELP = (
+    "Usar o modelo de tradução maior: texto mais natural, mais lento; exige GPU com "
+    f"{config.TRANSLATION_MIN_VRAM_GB[TranslationQuality.NATURAL]:.0f} GB de VRAM ou mais."
+)
+
+
+def parse_language(value: str) -> str:
+    """Código de um dos idiomas com tradução; aceita maiúsculas e nomes como pt-BR."""
+    code = value.strip().lower().replace("_", "-")
+    code = _LANGUAGE_ALIASES.get(code, code)
+    if code not in config.SPOKEN_LANGUAGES:
+        raise typer.BadParameter(
+            f"idioma “{value}” não disponível. Use um destes: {_LANGUAGE_CODES}."
+        )
+    return code
+
 
 app = typer.Typer(
     name="separador",
@@ -134,6 +166,7 @@ class JobOptions:
     track: int | None
     language: str | None
     target_language: str | None
+    quality: TranslationQuality
     precision: PrecisionOption
     device: DeviceOption
     outputs: OutputSelection
@@ -207,8 +240,14 @@ def process(
     ] = None,
     target_language: Annotated[
         str | None,
-        typer.Option("--traduzir", metavar="CODIGO", help="Traduzir a legenda para este idioma."),
+        typer.Option(
+            "--traduzir",
+            metavar="CODIGO",
+            parser=parse_language,
+            help=f"Gravar também a legenda traduzida para este idioma ({_LANGUAGE_CODES}).",
+        ),
     ] = None,
+    natural: Annotated[bool, typer.Option("--traducao-natural", help=_NATURAL_HELP)] = False,
     precision: Annotated[
         PrecisionOption,
         typer.Option("--precisao", case_sensitive=False, help="Precisão da transcrição."),
@@ -230,7 +269,7 @@ def process(
             "--max-caracteres",
             metavar="N",
             min=1,
-            help=f"Caracteres por linha. {config.SUBTITLE_UNSPACED_LIMITS_HINT}",
+            help=f"Caracteres por linha. {config.SUBTITLE_LANGUAGE_LIMITS_HINT}",
         ),
     ] = _DEFAULT_RULES.max_chars_per_line,
     max_lines: Annotated[
@@ -251,9 +290,13 @@ def process(
         rules = SubtitleRules(max_chars_per_line=max_chars, max_lines=max_lines)
     except InvalidDataError as error:
         raise typer.BadParameter(error.user_message) from error
+    if target_language is not None and no_subtitles:
+        raise typer.BadParameter("--traduzir não combina com --sem-legenda.")
+    if natural and target_language is None:
+        raise typer.BadParameter("--traducao-natural precisa de --traduzir.")
     options = JobOptions(
-        output_dir, track, language, target_language, precision, device, outputs, rules,
-        keep_work_files,
+        output_dir, track, language, target_language, quality_for(natural), precision, device,
+        outputs, rules, keep_work_files,
     )  # fmt: skip
     console = Console()
     log_path = setup_logging(console, details)
@@ -272,6 +315,76 @@ def process(
     if len(jobs) > 1:
         show_batch_summary(console, jobs, outcomes)
     raise typer.Exit(exit_code(outcomes))
+
+
+@app.command("traduzir")
+def translate(
+    subtitle: Annotated[
+        Path, typer.Argument(metavar="LEGENDA", help="Legenda .srt a traduzir (em UTF-8).")
+    ],
+    target_language: Annotated[
+        str,
+        typer.Option(
+            "--para",
+            metavar="CODIGO",
+            parser=parse_language,
+            help=f"Idioma da tradução ({_LANGUAGE_CODES}).",
+        ),
+    ],
+    source_language: Annotated[
+        str | None,
+        typer.Option(
+            "--de",
+            metavar="CODIGO",
+            parser=parse_language,
+            help="Idioma da legenda (padrão: descobrir pelo texto).",
+        ),
+    ] = None,
+    natural: Annotated[bool, typer.Option("--traducao-natural", help=_NATURAL_HELP)] = False,
+    device: Annotated[
+        DeviceOption,
+        typer.Option("--dispositivo", case_sensitive=False, help="Onde rodar o modelo."),
+    ] = DeviceOption.AUTO,
+    max_chars: Annotated[
+        int,
+        typer.Option(
+            "--max-caracteres",
+            metavar="N",
+            min=1,
+            help=f"Caracteres por linha. {config.SUBTITLE_LANGUAGE_LIMITS_HINT}",
+        ),
+    ] = _DEFAULT_RULES.max_chars_per_line,
+    max_lines: Annotated[
+        int, typer.Option("--linhas", metavar="N", min=1, help="Linhas por bloco de legenda.")
+    ] = _DEFAULT_RULES.max_lines,
+    details: Annotated[
+        bool,
+        typer.Option("--detalhes", help="Mostrar o log no console e o detalhe técnico dos erros."),
+    ] = False,
+) -> None:
+    """Traduz uma legenda .srt que já existe, como uma corrigida à mão."""
+    console = Console()
+    log_path = setup_logging(console, details)
+    job = SubtitleTranslationJob(
+        input_path=subtitle.expanduser().resolve(),
+        target_language=target_language,
+        source_language=source_language,
+        quality=quality_for(natural),
+        device=Device[device.name],
+        subtitle_rules=SubtitleRules(max_chars_per_line=max_chars, max_lines=max_lines),
+    )
+    cancel = CancelToken()
+    try:
+        result = run_subtitle_translation(subtitle_translator_factory(), job, cancel, console)
+    except ForcedExitRequestError:
+        raise typer.Exit(config.EXIT_CANCELLED) from None
+    except SeparadorError as error:
+        if isinstance(error, ProcessingCancelled) or cancel.is_cancelled:
+            console.print(Text("Cancelado.", "bold yellow"))
+            raise typer.Exit(config.EXIT_CANCELLED) from error
+        show_error(console, error, details, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    show_translation(console, result)
 
 
 @app.command("faixas")
@@ -302,6 +415,8 @@ def hardware() -> None:
         console.print("Nenhuma GPU NVIDIA encontrada.")
     console.print(f"CPUs: {info.cpu_count}")
     console.print(decisions_table(info))
+    problem = natural_translation_problem(Device.AUTO, info)
+    console.print(f"Tradução natural: {'disponível.' if problem is None else problem}")
 
 
 @models_app.callback(invoke_without_command=True)
@@ -320,6 +435,12 @@ def download_models(
         PrecisionOption,
         typer.Option("--precisao", case_sensitive=False, help="Precisão que vai ser usada."),
     ] = PrecisionOption.BALANCED,
+    translation: Annotated[
+        TranslationOption | None,
+        typer.Option(
+            "--traducao", case_sensitive=False, help="Baixar também este modelo de tradução."
+        ),
+    ] = None,
     details: Annotated[
         bool,
         typer.Option("--detalhes", help="Mostrar o log no console e o detalhe técnico dos erros."),
@@ -331,7 +452,8 @@ def download_models(
     manager = model_manager_factory()
     cancel = CancelToken()
     try:
-        downloaded = run_download(manager, Precision[precision.name], cancel, console)
+        quality = None if translation is None else TranslationQuality[translation.name]
+        downloaded = run_download(manager, Precision[precision.name], quality, cancel, console)
     except ForcedExitRequestError:
         raise typer.Exit(config.EXIT_CANCELLED) from None
     except SeparadorError as error:
@@ -343,11 +465,16 @@ def download_models(
         show_error(console, error, details, log_path)
         raise typer.Exit(config.EXIT_ERROR) from error
     if not downloaded:
-        console.print("Os modelos desta precisão já estavam baixados.")
+        console.print("Os modelos pedidos já estavam baixados.")
     show_models(console, manager.overview())
 
 
 # --- Processamento ---------------------------------------------------------------------
+
+
+def quality_for(natural: bool) -> TranslationQuality:
+    """Qualidade pedida por --traducao-natural."""
+    return TranslationQuality.NATURAL if natural else TranslationQuality.STANDARD
 
 
 def build_job(video: Path, options: JobOptions) -> JobConfig:
@@ -360,6 +487,7 @@ def build_job(video: Path, options: JobOptions) -> JobConfig:
         audio_track=options.track,
         source_language=options.language,
         target_language=options.target_language,
+        translation_quality=options.quality,
         precision=Precision[options.precision.name],
         device=Device[options.device.name],
         outputs=options.outputs,
@@ -414,8 +542,33 @@ def process_video(pipeline: PipelineRunner, job: JobConfig, console: Console) ->
     return VideoOutcome(job.input_path, result=result)
 
 
+def run_subtitle_translation(
+    translator: SubtitleTranslationRunner,
+    job: SubtitleTranslationJob,
+    cancel: CancelToken,
+    console: Console,
+) -> SubtitleTranslationResult:
+    """Traduz com barra de progresso; Ctrl+C cancela."""
+    with progress_bar(console) as progress:
+        task = progress.add_task("Preparando…", total=1.0)
+
+        def on_progress(event: ProgressEvent) -> None:
+            progress.update(task, completed=event.overall, description=event.message)
+
+        return run_interruptible(
+            lambda: translator.run(job, on_progress, cancel),
+            cancel,
+            console,
+            "Cancelando… (Ctrl+C de novo para sair já).",
+        )
+
+
 def run_download(
-    manager: ModelManager, precision: Precision, cancel: CancelToken, console: Console
+    manager: ModelManager,
+    precision: Precision,
+    translation: TranslationQuality | None,
+    cancel: CancelToken,
+    console: Console,
 ) -> tuple[AiModel, ...]:
     """Baixa com barra de progresso; Ctrl+C cancela e guarda o que já chegou."""
     with progress_bar(console) as progress:
@@ -425,7 +578,7 @@ def run_download(
             progress.update(task, completed=event.fraction, description=download_message(event))
 
         return run_interruptible(
-            lambda: manager.download(precision, on_progress, cancel),
+            lambda: manager.download(precision, on_progress, cancel, translation),
             cancel,
             console,
             "Cancelando o download… (Ctrl+C de novo para sair já).",
@@ -516,16 +669,32 @@ def show_outcome(
 
 def show_result(console: Console, result: JobResult) -> None:
     """Resumo de um vídeo concluído."""
-    files = [result.voice_path, result.background_path, result.subtitle_path]
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold")
     grid.add_column()
     grid.add_row("Pasta de saída", str(result.output_folder))
-    grid.add_row("Arquivos", ", ".join(path.name for path in files if path is not None))
+    grid.add_row("Arquivos", ", ".join(path.name for path in result.files))
     grid.add_row("Idioma detectado", result.detected_language or "—")
     grid.add_row("Dispositivo", DEVICE_LABELS.get(result.device_used, str(result.device_used)))
     grid.add_row("Tempo total", format_seconds(result.elapsed_seconds))
     console.print(grid)
+    for warning in result.warnings:
+        console.print(Text(f"Aviso: {warning}", "yellow"))
+
+
+def show_translation(console: Console, result: SubtitleTranslationResult) -> None:
+    """Resumo de uma legenda traduzida (ou só o aviso, se a tradução foi pulada)."""
+    if result.output_path is not None:
+        source = result.source_language
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(style="bold")
+        grid.add_column()
+        grid.add_row("Arquivo", str(result.output_path))
+        grid.add_row("Idioma da legenda", config.SPOKEN_LANGUAGES.get(source or "", "—"))
+        grid.add_row("Blocos", str(result.cue_count))
+        grid.add_row("Dispositivo", DEVICE_LABELS.get(result.device_used, str(result.device_used)))
+        grid.add_row("Tempo total", format_seconds(result.elapsed_seconds))
+        console.print(grid)
     for warning in result.warnings:
         console.print(Text(f"Aviso: {warning}", "yellow"))
 

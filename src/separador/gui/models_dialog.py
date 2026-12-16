@@ -1,7 +1,7 @@
 """Diálogo "Modelos…": o que está baixado, download antecipado e exclusão."""
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, TypeAlias
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -20,22 +20,28 @@ from separador.formatting import format_bytes
 from separador.gui.models_controller import ModelsController
 from separador.gui.widgets import secondary_label, set_style_property, wrappable_path
 from separador.model_manager import ModelManager, ModelsOverview, model_usage, status_text
-from separador.models import AiModel, DownloadProgress, Precision
+from separador.models import AiModel, DownloadProgress, Precision, TranslationQuality
 from separador.steps.download_models import download_message
 
 INTRO = (
     "Os modelos de IA são baixados na primeira vez em que são necessários. Para usar o "
-    "aplicativo sem internet, baixe antes os da precisão que você usa."
+    "aplicativo sem internet, baixe antes os da precisão que você usa e, para traduzir "
+    "legendas, o de tradução."
 )
 DOWNLOAD_LABEL = "Baixar agora"
 PRECISION_READY_LABEL = "Baixado"
 LOADING = "Consultando os modelos…"
 STARTING = "Verificando a conexão…"
 READY_OFFLINE = "Pronto: esta precisão já funciona sem internet."
+TRANSLATION_READY_OFFLINE = "Pronto: esta tradução já funciona sem internet."
 DELETED = "Modelos apagados. Eles serão baixados de novo quando forem necessários."
 DOWNLOAD_CANCELLED = "Download cancelado. Ele continua de onde parou na próxima vez."
 PROGRESS_STEPS = 1000
 BUTTON_HEIGHT = 34
+
+
+# O que cada botão baixa: os modelos de uma precisão ou um modelo de tradução.
+Choice: TypeAlias = Precision | TranslationQuality
 
 
 class ModelsDialogPrompts(Protocol):
@@ -61,7 +67,8 @@ class ModelsDialog(QDialog):
         self._close_when_idle = False
         self.controller = ModelsController(manager, self)
         self.status_labels: dict[AiModel, QLabel] = {}
-        self.download_buttons: dict[Precision, QPushButton] = {}
+        self.download_buttons: dict[Choice, QPushButton] = {}
+        self._ready_message = READY_OFFLINE
         self.setWindowTitle("Modelos")
         self.setMinimumWidth(640)
         self._build()
@@ -114,7 +121,7 @@ class ModelsDialog(QDialog):
         controller = self.controller
         controller.overview_ready.connect(self._on_overview)
         controller.progressed.connect(self._on_progress)
-        controller.downloaded.connect(lambda _: self._show_message(READY_OFFLINE))
+        controller.downloaded.connect(lambda _: self._show_message(self._ready_message))
         controller.deleted.connect(lambda: self._show_message(DELETED))
         controller.cancelled.connect(lambda: self._show_message(DOWNLOAD_CANCELLED))
         controller.failed.connect(self._on_failed)
@@ -151,20 +158,22 @@ class ModelsDialog(QDialog):
         self.grid.addLayout(names, row, 0)
         self.grid.addWidget(status, row, 1, Qt.AlignmentFlag.AlignVCenter)
         self.status_labels[model] = status
-        precision = model.precision
-        if precision is None:
+        choice = model.precision or model.translation
+        if choice is None:
             return  # o Demucs vem junto com qualquer precisão
         button = QPushButton(DOWNLOAD_LABEL)
         button.setAutoDefault(False)
         button.setMinimumHeight(BUTTON_HEIGHT)
-        button.clicked.connect(lambda: self._download(precision))
+        button.clicked.connect(lambda: self._download(choice))
         self.grid.addWidget(button, row, 2, Qt.AlignmentFlag.AlignVCenter)
-        self.download_buttons[precision] = button
+        self.download_buttons[choice] = button
 
     def _refresh_buttons(self) -> None:
         idle = not self.controller.busy and self._overview is not None
-        for precision, button in self.download_buttons.items():
-            missing = self._overview is not None and bool(self._overview.missing_for(precision))
+        for choice, button in self.download_buttons.items():
+            missing = self._overview is not None and bool(
+                self._overview.missing_for(*_request(choice))
+            )
             button.setText(DOWNLOAD_LABEL if missing else PRECISION_READY_LABEL)
             button.setEnabled(idle and missing)
         has_files = self._overview is not None and self._overview.disk_bytes > 0
@@ -172,9 +181,11 @@ class ModelsDialog(QDialog):
 
     # --- Ações -------------------------------------------------------------------------
 
-    def _download(self, precision: Precision) -> None:
+    def _download(self, choice: Choice) -> None:
         self.progress_bar.setValue(0)
-        self.controller.download(precision)
+        translating = isinstance(choice, TranslationQuality)
+        self._ready_message = TRANSLATION_READY_OFFLINE if translating else READY_OFFLINE
+        self.controller.download(*_request(choice))
         self._show_message(STARTING)
 
     def _cancel(self) -> None:
@@ -225,3 +236,8 @@ class ModelsDialog(QDialog):
             return
         self.controller.shutdown()
         super().reject()
+
+
+def _request(choice: Choice) -> tuple[Precision | None, TranslationQuality | None]:
+    """A escolha do botão nos parâmetros de download: (precisão, tradução)."""
+    return (None, choice) if isinstance(choice, TranslationQuality) else (choice, None)

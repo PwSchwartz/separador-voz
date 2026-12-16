@@ -23,16 +23,29 @@ def run_export(
     cues: Sequence[Cue] | None,
     output_folder: Path,
     outputs: OutputSelection,
+    translated: Sequence[Cue] | None = None,
+    target_language: str | None = None,
 ) -> ExportedFiles:
-    """Grava na pasta de saída só o que foi marcado; `cues` None = sem legenda."""
-    voice = background = subtitle = None
+    """Grava na pasta de saída só o que foi marcado; `cues` None = sem legenda.
+
+    `translated` é a legenda em `target_language`, gravada ao lado da original.
+    """
+    voice = background = subtitle = translation = None
     if outputs.voice:
         voice = move_into(separation.voice_path, output_folder / config.OUTPUT_VOICE)
     if outputs.background:
         background = move_into(separation.background_path, output_folder / config.OUTPUT_BACKGROUND)
     if outputs.subtitles and cues is not None:
         subtitle = write_srt(cues, output_folder / config.OUTPUT_SUBTITLES)
-    return ExportedFiles(voice_path=voice, background_path=background, subtitle_path=subtitle)
+        if translated is not None and target_language is not None:
+            name = config.translated_subtitles_filename(target_language)
+            translation = write_srt(translated, output_folder / name)
+    return ExportedFiles(
+        voice_path=voice,
+        background_path=background,
+        subtitle_path=subtitle,
+        translated_subtitle_path=translation,
+    )
 
 
 def move_into(source: Path, target: Path) -> Path:

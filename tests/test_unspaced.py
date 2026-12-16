@@ -70,10 +70,13 @@ def test_chinese_pause_still_closes_the_block() -> None:
     assert pause_end in [cue.start for cue in cues]
 
 
-def test_korean_keeps_its_spaces_and_the_general_limits() -> None:
+def test_korean_keeps_its_spaces_with_lines_of_at_most_16() -> None:
     text = "단아 안에는 큰 숲이 없었기 때문에 나무가 무척 비쌌다."
-    assert lines_of("ko", tokens(text, *text.split())) == [(text,)]
-    assert rules_for_language(RULES, "ko").max_chars_per_line == RULES.max_chars_per_line
+    blocks = lines_of("ko", tokens(text, *text.split()))
+    lines = [line for block in blocks for line in block]
+    assert " ".join(lines) == text
+    assert all(len(line) <= 16 for line in lines)
+    assert all(len(block) <= RULES.max_lines for block in blocks)
 
 
 # --- Junção das palavras --------------------------------------------------------------
@@ -133,10 +136,12 @@ def test_display_width(text: str, width: float) -> None:
 def test_every_unspaced_language_has_limits_and_punctuation() -> None:
     languages = config.LANGUAGES_WITHOUT_SPACES
     assert languages == {"ja", "zh"}
-    assert set(config.SUBTITLE_UNSPACED_MAX_CHARS) == languages
-    assert set(config.SUBTITLE_UNSPACED_MAX_CHARS_PER_SECOND) == languages
+    assert set(config.SUBTITLE_LANGUAGE_MAX_CHARS) == languages | {"ko"}
+    assert set(config.SUBTITLE_LANGUAGE_MAX_CHARS_PER_SECOND) == languages | {"ko"}
     assert set(config.SUBTITLE_FULL_WIDTH_PUNCTUATION) == languages
-    assert config.SUBTITLE_UNSPACED_LIMITS_HINT == "No máximo 13 em japonês e 16 em chinês."
+    assert config.SUBTITLE_LANGUAGE_LIMITS_HINT == (
+        "No máximo 13 em japonês, 16 em chinês e 16 em coreano."
+    )
 
 
 def test_rules_use_the_language_limits() -> None:
@@ -144,6 +149,8 @@ def test_rules_use_the_language_limits() -> None:
     assert (japanese.max_chars_per_line, japanese.max_chars_per_second) == (13, 4.0)
     chinese = rules_for_language(RULES, "zh")
     assert (chinese.max_chars_per_line, chinese.max_chars_per_second) == (16, 9.0)
+    korean = rules_for_language(RULES, "ko")
+    assert (korean.max_chars_per_line, korean.max_chars_per_second) == (16, 12.0)
     assert chinese.max_lines == RULES.max_lines
 
 

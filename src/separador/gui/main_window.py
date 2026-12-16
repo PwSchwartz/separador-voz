@@ -35,9 +35,11 @@ from separador.gui.controller import (
     validation_problem,
 )
 from separador.gui.dialogs import Dialogs
+from separador.gui.translate_dialog import TranslateOptions
 from separador.gui.widgets import (
     Card,
     DropArea,
+    NaturalTranslationChoice,
     SegmentedChoice,
     StepList,
     secondary_label,
@@ -58,6 +60,8 @@ from separador.models import (
     OutputSelection,
     Precision,
     ProgressEvent,
+    SubtitleRules,
+    TranslationQuality,
 )
 from separador.preferences import (
     OutputMode,
@@ -65,6 +69,7 @@ from separador.preferences import (
     load_preferences,
     save_preferences,
 )
+from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +118,7 @@ class MainWindow(QMainWindow):
         parent: QWidget | None = None,
         persist: bool = True,
         models: ModelManager | None = None,
+        subtitle_translator: SubtitleTranslationRunner | None = None,
     ) -> None:
         """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
@@ -120,6 +126,7 @@ class MainWindow(QMainWindow):
         self._dialogs = dialogs or Dialogs()
         self._log_path = log_path
         self._models = models or ModelManager()
+        self._subtitle_translator = subtitle_translator or SubtitleTranslator()
         self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
@@ -201,6 +208,8 @@ class MainWindow(QMainWindow):
         self.settings_button = QPushButton("Configurações")
         self.settings_button.setObjectName("settings")
         menu = QMenu(self.settings_button)
+        self.translate_action = menu.addAction("Traduzir legenda existente…")
+        menu.addSeparator()
         self.restore_defaults_action = menu.addAction("Restaurar configurações padrão")
         self.models_action = menu.addAction("Modelos…")
         self.open_logs_action = menu.addAction("Abrir pasta de logs")
@@ -240,9 +249,14 @@ class MainWindow(QMainWindow):
         for code, name in config.SPOKEN_LANGUAGES.items():
             self.language_combo.addItem(name, code)
         self.translate_combo = QComboBox()
-        self.translate_combo.addItem("Não traduzir")
-        self.translate_combo.setEnabled(False)
-        self.translate_combo.setToolTip("Disponível numa próxima versão")
+        self.translate_combo.addItem("Não traduzir", None)
+        for code, name in config.SPOKEN_LANGUAGES.items():
+            self.translate_combo.addItem(name, code)
+        self.natural = NaturalTranslationChoice()
+        translate_box = QVBoxLayout()
+        translate_box.setSpacing(4)
+        translate_box.addWidget(self.translate_combo)
+        translate_box.addWidget(self.natural)
         self.precision = SegmentedChoice(PRECISION_OPTIONS)
         self.precision.set_value(Precision.BALANCED)
         precision_box = QVBoxLayout()
@@ -252,12 +266,12 @@ class MainWindow(QMainWindow):
         self.max_chars = QSpinBox()
         self.max_chars.setRange(*config.GUI_MAX_CHARS_RANGE)
         self.max_chars.setValue(ScreenState().max_chars)
-        self.max_chars.setToolTip(config.SUBTITLE_UNSPACED_LIMITS_HINT)
+        self.max_chars.setToolTip(config.SUBTITLE_LANGUAGE_LIMITS_HINT)
         self.max_lines = QSpinBox()
         self.max_lines.setRange(*config.GUI_MAX_LINES_RANGE)
         self.max_lines.setValue(ScreenState().max_lines)
         form.addRow("Idioma da fala", self.language_combo)
-        form.addRow("Traduzir legenda para", self.translate_combo)
+        form.addRow("Traduzir legenda para", translate_box)
         form.addRow("Precisão da transcrição", precision_box)
         form.addRow("Máx. de caracteres por linha", self.max_chars)
         form.addRow("Linhas por bloco", self.max_lines)
@@ -377,6 +391,7 @@ class MainWindow(QMainWindow):
         self.fixed_folder_radio.clicked.connect(self._use_fixed_folder)
         self.restore_defaults_action.triggered.connect(self._restore_defaults)
         self.models_action.triggered.connect(self._show_models)
+        self.translate_action.triggered.connect(self._show_translate)
         self.open_logs_action.triggered.connect(self._open_logs)
         self.about_action.triggered.connect(self._show_about)
         self.process_button.clicked.connect(self._process)
@@ -384,6 +399,7 @@ class MainWindow(QMainWindow):
         self.open_folder_button.clicked.connect(self._open_folder)
         for check in (self.voice_check, self.background_check, self.subtitles_check):
             check.toggled.connect(self._reset_progress)
+        self.translate_combo.currentIndexChanged.connect(self._reset_progress)
         self.precision.changed.connect(self.refresh)
         self.device_group.buttonToggled.connect(self.refresh)
         self._connect_preference_changes()
@@ -404,6 +420,8 @@ class MainWindow(QMainWindow):
             check.toggled.connect(self._remember_outputs)
             check.toggled.connect(self.schedule_save)
         self.language_combo.currentIndexChanged.connect(self.schedule_save)
+        self.translate_combo.currentIndexChanged.connect(self.schedule_save)
+        self.natural.changed.connect(self.schedule_save)
         self.precision.changed.connect(self.schedule_save)
         self.max_chars.valueChanged.connect(self.schedule_save)
         self.max_lines.valueChanged.connect(self.schedule_save)
@@ -419,6 +437,8 @@ class MainWindow(QMainWindow):
             video=self._video,
             track=self.track_combo.currentData(),
             language=self.language_combo.currentData(),
+            target_language=self.translate_combo.currentData(),
+            translation_quality=self.natural.quality(),
             precision=precision,
             max_chars=self.max_chars.value(),
             max_lines=self.max_lines.value(),
@@ -453,6 +473,7 @@ class MainWindow(QMainWindow):
         self.validation_hint.setVisible(bool(self.validation_hint.text()))
         self._refresh_output_dir()
         self._refresh_device()
+        self._refresh_translation()
 
     def _reset_progress(self) -> None:
         """Volta o cartão de progresso ao início, com as etapas das saídas marcadas."""
@@ -480,6 +501,14 @@ class MainWindow(QMainWindow):
         else:
             self.device_reason.setText(f"{DEVICE_LABELS[decision.device]}: {decision.reason}")
 
+    def _refresh_translation(self) -> None:
+        """A tradução precisa da legenda; a natural, também de GPU com VRAM suficiente."""
+        enabled = self.subtitles_check.isChecked() and not self._controller.busy
+        self.translate_combo.setEnabled(enabled)
+        checking = self._controller.hardware is None
+        problem = self._controller.natural_translation_problem(self.selected_device())
+        self.natural.set_availability(enabled, CHECKING_GPU if checking else problem, checking)
+
     def _set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (
             self.drop_area, self.choose_button, self.track_combo, self.language_combo,
@@ -490,6 +519,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(enabled)
         self.restore_defaults_action.setEnabled(enabled)
         self.models_action.setEnabled(enabled)  # o trabalho está usando os modelos
+        self.translate_action.setEnabled(enabled)
         if enabled:
             self._refresh_track_combo_enabled()
 
@@ -632,9 +662,8 @@ class MainWindow(QMainWindow):
             self.elapsed_label.setText(format_clock(self._elapsed.elapsed() / 1000))
 
     def _show_result(self, result: JobResult) -> None:
-        files = [result.voice_path, result.background_path, result.subtitle_path]
         self.result_folder.setText(wrappable_path(result.output_folder))
-        self.result_files.setText(", ".join(path.name for path in files if path is not None))
+        self.result_files.setText(", ".join(path.name for path in result.files))
         self.result_language.setText(result.detected_language or "—")
         self.result_device.setText(DEVICE_LABELS.get(result.device_used, str(result.device_used)))
         self.result_time.setText(format_seconds(result.elapsed_seconds))
@@ -658,6 +687,9 @@ class MainWindow(QMainWindow):
             self.device_buttons[prefs.device].setChecked(True)
             language = self.language_combo.findData(prefs.source_language)
             self.language_combo.setCurrentIndex(0 if prefs.source_language is None else language)
+            target = self.translate_combo.findData(prefs.target_language)
+            self.translate_combo.setCurrentIndex(0 if prefs.target_language is None else target)
+            self.natural.set_wanted(prefs.translation_quality is TranslationQuality.NATURAL)
             self.voice_check.setChecked(prefs.outputs.voice)
             self.background_check.setChecked(prefs.outputs.background)
             self.subtitles_check.setChecked(prefs.outputs.subtitles)
@@ -687,6 +719,8 @@ class MainWindow(QMainWindow):
             precision=state.precision,
             device=state.device,
             source_language=state.language,
+            target_language=state.target_language,
+            translation_quality=self.natural.wanted_quality(),
             outputs=self._outputs,
             max_chars_per_line=state.max_chars,
             max_lines=state.max_lines,
@@ -727,6 +761,18 @@ class MainWindow(QMainWindow):
 
     def _show_models(self) -> None:
         self._dialogs.show_models(self, self._models, self._log_path)
+
+    def _show_translate(self) -> None:
+        state = self.current_state()
+        options = TranslateOptions(
+            target_language=state.target_language,
+            natural=self.natural.wanted_quality() is TranslationQuality.NATURAL,
+            natural_problem=self._controller.natural_translation_problem(state.device),
+            device=state.device,
+            rules=SubtitleRules(max_chars_per_line=state.max_chars, max_lines=state.max_lines),
+            start_dir=existing_dir(self._last_open_dir),
+        )
+        self._dialogs.show_translate(self, self._subtitle_translator, options, self._log_path)
 
     def _open_logs(self) -> None:
         if self._log_path is not None:

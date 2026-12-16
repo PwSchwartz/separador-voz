@@ -10,7 +10,7 @@ from separador.cancellation import CancelToken
 from separador.gui.controller import release_thread
 from separador.gui.worker import BackgroundTask, CancellableWorker
 from separador.model_manager import ModelManager
-from separador.models import Precision
+from separador.models import Precision, TranslationQuality
 
 
 class ModelsController(QObject):
@@ -48,13 +48,15 @@ class ModelsController(QObject):
         task.failed.connect(self.failed)
         self._start(task, refresh_next=False)
 
-    def download(self, precision: Precision) -> None:
-        """Baixa o que falta para processar nesta precisão."""
+    def download(
+        self, precision: Precision | None, translation: TranslationQuality | None = None
+    ) -> None:
+        """Baixa o que falta para processar nesta precisão ou para traduzir."""
         if self.busy:
             return
         cancel = self._cancel = CancelToken()
         worker = CancellableWorker(
-            lambda emit: self._manager.download(precision, emit, cancel), cancel
+            lambda emit: self._manager.download(precision, emit, cancel, translation), cancel
         )
         worker.progressed.connect(self.progressed)
         worker.succeeded.connect(self.downloaded)

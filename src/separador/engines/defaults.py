@@ -5,8 +5,8 @@ pipeline ou a CLI chamam register_default_engines(), e cada motor só é
 importado (com torch e afins) quando é criado.
 """
 
-from separador.engines.base import ModelStore, Separator, Transcriber
-from separador.engines.registry import separators, transcribers
+from separador.engines.base import ModelStore, Separator, Transcriber, Translator
+from separador.engines.registry import separators, transcribers, translators
 
 
 def register_default_engines() -> None:
@@ -15,6 +15,8 @@ def register_default_engines() -> None:
         separators.register("demucs", _create_demucs)
     if "faster-whisper" not in transcribers.names():
         transcribers.register("faster-whisper", _create_faster_whisper)
+    if "hy-mt3" not in translators.names():
+        translators.register("hy-mt3", _create_hy_mt)
 
 
 def create_model_store() -> ModelStore:
@@ -34,3 +36,9 @@ def _create_faster_whisper() -> Transcriber:
     from separador.engines.transcribers.faster_whisper import FasterWhisperTranscriber
 
     return FasterWhisperTranscriber()
+
+
+def _create_hy_mt() -> Translator:
+    from separador.engines.translators.hy_mt import HyMtTranslator
+
+    return HyMtTranslator()

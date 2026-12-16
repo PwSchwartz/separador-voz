@@ -10,10 +10,11 @@ from typing import Final
 
 from separador import config
 from separador.formatting import BYTES_PER_MB
-from separador.models import AiModel, ModelPin, Precision
+from separador.models import AiModel, ModelPin, Precision, TranslationQuality
 
 DEMUCS_ENGINE: Final[str] = "demucs"
 WHISPER_ENGINE: Final[str] = "faster-whisper"
+HY_MT_ENGINE: Final[str] = "hy-mt3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,13 +25,19 @@ class ModelSource:
     pin: ModelPin
 
 
-def _source(name: str, engine: str, pin: ModelPin, precision: Precision | None) -> ModelSource:
+def _source(
+    name: str,
+    engine: str,
+    pin: ModelPin,
+    precision: Precision | None = None,
+    translation: TranslationQuality | None = None,
+) -> ModelSource:
     size_mb = max(1, round(pin.size / BYTES_PER_MB))
-    return ModelSource(AiModel(name, engine, size_mb, precision), pin)
+    return ModelSource(AiModel(name, engine, size_mb, precision, translation), pin)
 
 
 DEMUCS_SOURCE: Final[ModelSource] = _source(
-    f"Demucs {config.DEMUCS_MODEL}", DEMUCS_ENGINE, config.DEMUCS_PIN, None
+    f"Demucs {config.DEMUCS_MODEL}", DEMUCS_ENGINE, config.DEMUCS_PIN
 )
 WHISPER_SOURCES: Final[dict[str, ModelSource]] = {
     name: _source(f"Whisper {name}", WHISPER_ENGINE, config.WHISPER_PINS[precision], precision)
@@ -38,4 +45,15 @@ WHISPER_SOURCES: Final[dict[str, ModelSource]] = {
 }
 """Modelos de transcrição pelo nome que têm em WHISPER_MODELS."""
 
-CATALOG: Final[tuple[ModelSource, ...]] = (DEMUCS_SOURCE, *WHISPER_SOURCES.values())
+HY_MT_SOURCES: Final[dict[TranslationQuality, ModelSource]] = {
+    quality: _source(
+        config.HY_MT_MODELS[quality], HY_MT_ENGINE, config.HY_MT_PINS[quality], translation=quality
+    )
+    for quality in TranslationQuality
+}
+
+CATALOG: Final[tuple[ModelSource, ...]] = (
+    DEMUCS_SOURCE,
+    *WHISPER_SOURCES.values(),
+    *HY_MT_SOURCES.values(),
+)

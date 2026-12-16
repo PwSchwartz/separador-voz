@@ -17,12 +17,13 @@ import pytest
 from separador import config, pipeline
 from separador.cancellation import CancelToken
 from separador.engines.base import Separator, Transcriber, Translator
-from separador.engines.registry import EngineRegistry, separators, transcribers
+from separador.engines.registry import separators, transcribers, translators
 from separador.errors import (
     InvalidInputError,
     ModelDownloadError,
     ProcessingCancelled,
     SeparadorError,
+    TranslationError,
 )
 from separador.models import (
     AiModel,
@@ -31,6 +32,7 @@ from separador.models import (
     DeviceDecision,
     ExportedFiles,
     FractionCallback,
+    GlossaryTerm,
     GpuInfo,
     JobConfig,
     JobResult,
@@ -41,15 +43,21 @@ from separador.models import (
     StepName,
     SubtitleRules,
     Transcript,
+    TranslatedSubtitles,
+    TranslationQuality,
 )
 from separador.pipeline import Pipeline, ProgressTracker, StepFunctions, step_weights
 from separador.steps.build_subtitles import run_build_subtitles
 from separador.steps.export import run_export
 from separador.steps.separate import run_separation
 from separador.steps.transcribe import run_transcription
+from separador.steps.translate import run_translation
+from separador.subtitles.srt import read_srt
 from tests.fakes import (
     DEMUCS,
     FALLBACK_REASON,
+    HY_MT_LARGE,
+    HY_MT_SMALL,
     LARGE,
     MEDIUM,
     SMALL,
@@ -80,14 +88,20 @@ class Steps:
         self.failures: dict[StepName, BaseException] = {}
         self.device_choices = 0
         self.work_dir_contents: list[str] = []
+        self.natural_problem: str | None = None
 
     def functions(self) -> StepFunctions:
         return StepFunctions(
             choose_device=self.choose_device,
+            choose_translation_device=lambda requested, quality: self.choose_device(
+                requested, Precision.FAST
+            ),
+            natural_translation_problem=lambda requested: self.natural_problem,
             extract_audio=self.extract_audio,
             separate=self.separate,
             transcribe=self.transcribe,
             build_subtitles=self.build_subtitles,
+            translate=self.translate,
             export=self.export,
         )
 
@@ -147,15 +161,35 @@ class Steps:
         self._enter(StepName.BUILD_SUBTITLES)
         return run_build_subtitles(transcript, rules)
 
+    def translate(
+        self,
+        engine: Translator,
+        cues: Sequence[Cue],
+        source: str | None,
+        target: str,
+        quality: TranslationQuality,
+        device: Device,
+        rules: SubtitleRules,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+        glossary: Sequence[GlossaryTerm],
+    ) -> TranslatedSubtitles:
+        self._enter(StepName.TRANSLATE)
+        return run_translation(
+            engine, cues, source, target, quality, device, rules, on_progress, cancel, glossary
+        )
+
     def export(
         self,
         separation: SeparationResult,
         cues: Sequence[Cue] | None,
         folder: Path,
         outputs: OutputSelection,
+        translated: Sequence[Cue] | None,
+        target: str | None,
     ) -> ExportedFiles:
         self._enter(StepName.EXPORT)
-        return run_export(separation, cues, folder, outputs)
+        return run_export(separation, cues, folder, outputs, translated, target)
 
 
 class Harness:
@@ -167,22 +201,31 @@ class Harness:
         separator: FakeSeparator | None = None,
         transcriber: FakeTranscriber | None = None,
         missing: Sequence[AiModel] = (),
+        translator: FakeTranslator | None = None,
     ) -> None:
         self.steps = steps or Steps()
         self.separator = separator or FakeSeparator()
         self.transcriber = transcriber or FakeTranscriber()
-        self.created = {"separator": 0, "transcriber": 0}
+        self.translator = translator or FakeTranslator()
+        self.created = {"separator": 0, "transcriber": 0, "translator": 0}
         number = next(_names)
         separators.register(f"fake-sep-{number}", self._make_separator)
         transcribers.register(f"fake-tr-{number}", self._make_transcriber)
+        translators.register(f"fake-mt-{number}", self._make_translator)
         names = (f"fake-sep-{number}", f"fake-tr-{number}")
+        engines = {DEMUCS.engine: names[0], SMALL.engine: names[1]}
         # Os modelos que faltam são dos motores deste pipeline.
         self.missing = tuple(
-            dataclasses.replace(model, engine=names[0] if model.precision is None else names[1])
+            dataclasses.replace(model, engine=engines.get(model.engine, f"fake-mt-{number}"))
             for model in missing
         )
         self.store = FakeModelStore(models=self.missing)
-        self.pipeline = Pipeline(*names, steps=self.steps.functions(), store=self.store)
+        self.pipeline = Pipeline(
+            *names,
+            steps=self.steps.functions(),
+            store=self.store,
+            translator=f"fake-mt-{number}",
+        )
         self.events: list[ProgressEvent] = []
         self.cancel = CancelToken()
 
@@ -193,6 +236,10 @@ class Harness:
     def _make_transcriber(self) -> Transcriber:
         self.created["transcriber"] += 1
         return self.transcriber
+
+    def _make_translator(self) -> Translator:
+        self.created["translator"] += 1
+        return self.translator
 
     def run(self, job: JobConfig) -> JobResult:
         return self.pipeline.run(job, self.events.append, self.cancel)
@@ -415,23 +462,22 @@ def test_output_folder_not_writable(video: Path, monkeypatch: pytest.MonkeyPatch
     assert_nothing_ran(harness)
 
 
-def test_translation_without_translator_is_refused(video: Path) -> None:
+@pytest.mark.parametrize(
+    ("target", "outputs", "message"),
+    [
+        ("xx", OutputSelection(), "Idioma de tradução não disponível: xx."),
+        ("en", OutputSelection(subtitles=False), "Para traduzir, marque também a legenda."),
+    ],
+)
+def test_invalid_translation_is_refused(
+    video: Path, target: str, outputs: OutputSelection, message: str
+) -> None:
     harness = Harness()
     with pytest.raises(InvalidInputError) as caught:
-        harness.run(make_job(video, target_language="en"))
-    assert caught.value.user_message == "A tradução ainda não está disponível nesta versão."
+        harness.run(make_job(video, target_language=target, outputs=outputs))
+    assert caught.value.user_message.startswith(message)
     assert_nothing_ran(harness)
     assert not (video.parent.parent / "saida").exists()
-
-
-def test_translation_with_translator_registered_warns_until_step_3_1(
-    video: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    registry: EngineRegistry[Translator] = EngineRegistry("tradução")
-    registry.register("fake", FakeTranslator)
-    monkeypatch.setattr(pipeline, "translators", registry)
-    result = Harness().run(make_job(video, target_language="en"))
-    assert result.warnings == (pipeline.TRANSLATION_PENDING_WARNING,)
 
 
 def test_unknown_engine_name() -> None:
@@ -443,6 +489,111 @@ def test_default_engines_are_registered_without_loading_them() -> None:
     Pipeline()
     assert "demucs" in separators.names()
     assert "faster-whisper" in transcribers.names()
+
+
+# --- Tradução --------------------------------------------------------------------------
+
+
+def test_translation_is_written_next_to_the_original(video: Path) -> None:
+    harness = Harness()
+    result = harness.run(make_job(video, target_language="en"))
+    assert harness.steps.calls == [*ALL_STEPS[:-1], StepName.TRANSLATE, StepName.EXPORT]
+    assert result.translated_subtitle_path == result.output_folder / "legenda.en.srt"
+    assert [path.name for path in result.files] == [
+        "voz.wav", "fundo.wav", "legenda.srt", "legenda.en.srt"
+    ]  # fmt: skip
+    assert result.subtitle_path is not None
+    original, translated = read_srt(result.subtitle_path), read_srt(result.files[-1])
+    assert [cue.text for cue in original] == ["olá mundo"]
+    assert [cue.text for cue in translated] == ["[en] olá mundo"]
+    assert [(c.start, c.end) for c in translated] == [(c.start, c.end) for c in original]
+    assert result.warnings == ()
+    assert harness.translator.requests == [("pt", "en", TranslationQuality.STANDARD, Device.CUDA)]
+    assert harness.translator.releases == 1
+    assert StepName.TRANSLATE in result.step_seconds
+    assert_overall_monotonic(harness.events)
+
+
+def test_without_target_the_translator_is_not_created(video: Path) -> None:
+    harness = Harness()
+    result = harness.run(make_job(video))
+    assert harness.created["translator"] == 0
+    assert result.translated_subtitle_path is None
+
+
+@pytest.mark.parametrize("informed", [None, "pt"])
+def test_speech_already_in_the_target_language_skips_the_translation(
+    video: Path, informed: str | None
+) -> None:
+    harness = Harness(missing=(HY_MT_SMALL,))
+    result = harness.run(make_job(video, source_language=informed, target_language="pt"))
+    assert result.warnings == ("A legenda já está em português; a tradução foi pulada.",)
+    assert result.translated_subtitle_path is None
+    assert result.subtitle_path is not None
+    assert StepName.TRANSLATE not in harness.steps.calls
+    assert harness.created["translator"] == 0
+    # Com o idioma informado, nem o modelo chega a ser baixado.
+    assert bool(harness.store.downloads) is (informed is None)
+
+
+def test_natural_translation_without_gpu_becomes_the_standard_one(video: Path) -> None:
+    harness = Harness(missing=(HY_MT_SMALL, HY_MT_LARGE))
+    harness.steps.natural_problem = "Nenhuma GPU NVIDIA foi encontrada."
+    job = make_job(video, target_language="en", translation_quality=TranslationQuality.NATURAL)
+    result = harness.run(job)
+    assert result.warnings == (
+        "Tradução natural indisponível; foi usada a padrão. Nenhuma GPU NVIDIA foi encontrada.",
+    )
+    assert harness.translator.requests[0][2] is TranslationQuality.STANDARD
+    assert [model.name for model in harness.store.downloads] == [HY_MT_SMALL.name]
+
+
+def test_natural_translation_downloads_only_the_larger_model(video: Path) -> None:
+    harness = Harness(missing=(HY_MT_SMALL, HY_MT_LARGE))
+    job = make_job(video, target_language="en", translation_quality=TranslationQuality.NATURAL)
+    assert harness.run(job).warnings == ()
+    assert harness.translator.requests[0][2] is TranslationQuality.NATURAL
+    assert [model.name for model in harness.store.downloads] == [HY_MT_LARGE.name]
+
+
+def test_translation_model_is_not_needed_without_translation(video: Path) -> None:
+    harness = Harness(missing=(HY_MT_SMALL, HY_MT_LARGE))
+    harness.run(make_job(video))
+    assert harness.store.downloads == []
+
+
+def test_translation_fallback_becomes_a_warning(video: Path) -> None:
+    harness = Harness(translator=FakeTranslator(fall_back=True))
+    result = harness.run(make_job(video, target_language="en"))
+    assert result.warnings == (f"Tradução: {FALLBACK_REASON}",)
+    assert result.device_used is Device.CPU
+    assert_overall_monotonic(harness.events)
+
+
+def test_untranslated_sentences_become_a_warning(video: Path) -> None:
+    harness = Harness(translator=FakeTranslator(answers={"olá mundo": ""}))
+    result = harness.run(make_job(video, target_language="en"))
+    assert result.warnings == (pipeline.UNTRANSLATED_WARNING.format(count=1),)
+    assert read_srt(result.files[-1])[0].text == "olá mundo"
+
+
+def test_failed_translation_keeps_the_other_files(video: Path) -> None:
+    harness = Harness()
+    harness.steps.failures[StepName.TRANSLATE] = TranslationError("Falhou.", "detalhe")
+    result = harness.run(make_job(video, target_language="en"))
+    assert [path.name for path in result.files] == ["voz.wav", "fundo.wav", "legenda.srt"]
+    [warning] = result.warnings
+    assert warning.startswith("A legenda não foi traduzida: Falhou.")
+    assert harness.translator.releases == 1
+
+
+def test_cancelling_the_translation_cancels_the_job(video: Path) -> None:
+    harness = Harness()
+    harness.steps.failures[StepName.TRANSLATE] = ProcessingCancelled("Cancelado.")
+    with pytest.raises(ProcessingCancelled):
+        harness.run(make_job(video, target_language="en"))
+    assert harness.translator.releases == 1
+    assert StepName.EXPORT not in harness.steps.calls
 
 
 # --- Progresso -------------------------------------------------------------------------
@@ -659,7 +810,7 @@ def test_engines_are_kept_between_jobs_and_released_after_each_step(video: Path)
     harness = Harness()
     harness.run(make_job(video))
     harness.run(make_job(video))
-    assert harness.created == {"separator": 1, "transcriber": 1}
+    assert harness.created == {"separator": 1, "transcriber": 1, "translator": 0}
     assert harness.separator.calls == 2
     assert harness.separator.releases == 2
     assert harness.transcriber.releases == 2

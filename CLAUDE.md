@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 2.1.1 (passo 3.0.1). **Próximo passo:** 3.1 parte 2, tradução das legendas com o Hy-MT3 (a parte 1 foi só avaliação). A fixação dos modelos (Whisper e Demucs) já está na `main`, mas não foi publicada nem testada no app empacotado: rodar o `build.ps1` completo antes da próxima versão.
+**Versão atual:** 3.0.0 (passo 3.1). **Próximo passo:** 3.2. O glossário já existe no motor de tradução (parâmetro `glossary` do `Translator`) e só será ligado à interface no passo 3.3.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -46,19 +46,23 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
 ### Decisões tomadas
 - **Licença:** GPL-3.0-or-later, porque o PyAV traz o x264 e o x265 (GPL). Dependência nova entra em `packaging/LICENCAS-TERCEIROS.txt`.
 - **Commits:** repositório público; usar só o e-mail noreply do GitHub (já no `user.email` local).
-- **Tradução:** só o Hy-MT3 (Apache-2.0), via llama.cpp, sempre direta, sem passar pelo inglês. 1.8B Q4 é o padrão; 7B Q4 é a "tradução natural" opcional.
+- **Tradução:** só o Hy-MT3 (Apache-2.0), via llama.cpp, sempre direta, sem passar pelo inglês. 1.8B Q4 é o padrão; 7B Q4 é a "tradução natural" opcional, só com GPU de 7 GB ou mais (`TRANSLATION_MIN_VRAM_GB`; mediu-se 6,3 GB em uso).
+  - O llama.cpp é o `llama-server` oficial (Vulkan, também roda na CPU), fixado em `packaging/llama_cpp.py`. Roda escondido, só em 127.0.0.1 e com chave aleatória; liberar ou cancelar é encerrar o processo. No código-fonte, baixar com `uv run python packaging/llama_cpp.py`. Ao trocar a versão, refazer `packaging/licencas/llama.cpp-LICENSES.txt`.
+  - Os tempos dos blocos originais não mudam: a tradução se redistribui neles, e um bloco que não cabe é dividido dentro do próprio tempo.
+  - Se só a tradução falhar, os outros arquivos são gravados e a falha vira um aviso.
   - Sem NLLB: a licença CC-BY-NC não combina com um app GPL que outros podem redistribuir.
   - Sem OPUS-MT: qualidade menor, e seria preciso converter e hospedar um modelo por par de idiomas.
-- **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. O Hy-MT3 entra do mesmo jeito. Trocar a revisão de um modelo exige conferir a licença.
-- **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano segue as regras gerais. Ver `subtitles/unspaced.py`.
+- **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
+- **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano mantém os espaços e as regras gerais, com máximo de 16 caracteres por linha. Ver `subtitles/unspaced.py`.
 
 ### Materiais de teste (fora do repositório)
-- `C:\dev\teste-real\avaliacao_traducao.md`: relatório da tradução, com a proposta para implementar (seções 6, 8 e 10).
+- `C:\dev\teste-real\avaliacao_traducao.md`: relatório da avaliação da tradução, base do passo 3.1.
 - `C:\dev\teste-real\legenda_oficial_en.srt` e `legenda_oficial_ptbr.srt`: legendas oficiais do Tears of Steel; a nossa está em `tears_of_steel_720p\legenda.srt`.
 - `tools/`: scripts que repetem as medições (não entram no app).
 
 ### Cuidados aprendidos
 - **Threads da GUI (2.1):** o `finished` de uma QThread chega antes de ela terminar, e apagá-la nessa hora derruba o programa. Criar sem pai e liberar sempre com `release_thread` (`gui/controller.py`).
+- **Hardware em cache:** `detect_hardware` guarda o resultado; para medir a VRAM de novo, chamar `clear_hardware_cache` antes.
 - **PATH no build:** o PyInstaller pode pegar DLLs de outros programas, como o OpenSSL do Git, e quebrar o app. O `separador.spec` recusa binários de fora do ambiente; não afrouxar essa checagem.
 - **Testes e builds nunca abrem janelas nem esperam clique.** O Inno Setup abre diálogos mesmo em `/VERYSILENT`: usar o `Invoke-Smoke` do `build.ps1`, que encerra o processo se surgir uma janela.
 - **Dados do usuário:** testes não podem tocar nas preferências nem nos modelos em `%LOCALAPPDATA%\Separador de Voz e Legendas`.

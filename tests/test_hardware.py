@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from separador import config, hardware
-from separador.models import Device, GpuInfo, HardwareInfo, Precision
+from separador.models import Device, GpuInfo, HardwareInfo, Precision, TranslationQuality
 
 ONE_GPU = "0, NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 7956, 621.14\n"
 TWO_GPUS = (
@@ -346,3 +346,52 @@ def test_torch_not_imported_when_gpu_is_not_an_option(
 ) -> None:
     hardware.choose_device(requested, Precision.FAST, hw)
     assert torch_ok.calls == 0
+
+
+# --- Tradução -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("quality", list(TranslationQuality))
+@pytest.mark.parametrize(("delta", "expected"), [(0.0, Device.CUDA), (-0.1, Device.CPU)])
+def test_translation_vram_limits(
+    quality: TranslationQuality, delta: float, expected: Device
+) -> None:
+    found = hardware_with(gpu_with_vram(config.TRANSLATION_MIN_VRAM_GB[quality] + delta))
+    decision = hardware.choose_translation_device(Device.AUTO, quality, found)
+    assert decision.device is expected
+
+
+def test_translation_does_not_need_pytorch(monkeypatch: pytest.MonkeyPatch) -> None:
+    importer = TorchImporter(error=ImportError("sem torch"))
+    monkeypatch.setattr(hardware, "_import_torch", importer)
+    decision = hardware.choose_translation_device(
+        Device.CUDA, TranslationQuality.STANDARD, hardware_with(gpu_with_vram(8))
+    )
+    assert decision.device is Device.CUDA
+
+
+def test_translation_on_the_cpu_when_requested() -> None:
+    found = hardware_with(gpu_with_vram(24))
+    decision = hardware.choose_translation_device(Device.CPU, TranslationQuality.STANDARD, found)
+    assert decision.device is Device.CPU
+
+
+@pytest.mark.parametrize(
+    ("requested", "gpus", "expected"),
+    [
+        (Device.AUTO, (gpu_with_vram(7.996),), None),  # como uma placa "de 8 GB" se apresenta
+        (Device.CUDA, (gpu_with_vram(12),), None),
+        (Device.AUTO, (), "Nenhuma GPU NVIDIA foi encontrada."),
+        (Device.CPU, (gpu_with_vram(12),), "exige a GPU"),
+        (Device.AUTO, (gpu_with_vram(6),), "tem 6.0 GB de VRAM, e a tradução natural precisa de"),
+    ],
+)
+def test_natural_translation_problem(
+    requested: Device, gpus: tuple[GpuInfo, ...], expected: str | None
+) -> None:
+    problem = hardware.natural_translation_problem(requested, hardware_with(*gpus))
+    if expected is None:
+        assert problem is None
+    else:
+        assert problem is not None
+        assert expected in problem

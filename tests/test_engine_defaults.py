@@ -1,9 +1,10 @@
 """Testes do registro dos motores padrão."""
 
 from separador.engines import defaults
-from separador.engines.registry import separators, transcribers
+from separador.engines.registry import separators, transcribers, translators
 from separador.engines.separators.demucs import DemucsSeparator
 from separador.engines.transcribers.faster_whisper import FasterWhisperTranscriber
+from separador.engines.translators.hy_mt import HyMtTranslator
 
 
 def test_register_default_engines_registers_demucs() -> None:
@@ -22,8 +23,16 @@ def test_register_default_engines_registers_faster_whisper() -> None:
     assert engine.name == "faster-whisper"
 
 
+def test_register_default_engines_registers_hy_mt() -> None:
+    defaults.register_default_engines()
+    engine = translators.create("hy-mt3")
+    assert isinstance(engine, HyMtTranslator)
+    assert engine.name == "hy-mt3"
+
+
 def test_register_default_engines_is_idempotent() -> None:
     defaults.register_default_engines()
     defaults.register_default_engines()
     assert separators.names().count("demucs") == 1
     assert transcribers.names().count("faster-whisper") == 1
+    assert translators.names().count("hy-mt3") == 1

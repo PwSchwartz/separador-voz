@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from separador.cancellation import CancelToken
 from separador.errors import InvalidDataError, InvalidInputError
 from separador.gui.worker import BackgroundTask, PipelineWorker
-from separador.hardware import choose_device, detect_hardware
+from separador.hardware import choose_device, detect_hardware, natural_translation_problem
 from separador.models import (
     Device,
     DeviceDecision,
@@ -25,19 +25,21 @@ from separador.models import (
     Precision,
     StepName,
     SubtitleRules,
+    TranslationQuality,
 )
 from separador.pipeline import Pipeline, PipelineRunner, inspect_media, planned_steps
 
 logger = logging.getLogger(__name__)
 
-# Etapas mostradas no cartão de progresso (a tradução entra no passo 3.1). A de baixar
-# modelos só aparece quando o pipeline avisa que ela está rodando.
+# Etapas mostradas no cartão de progresso. A de baixar modelos só aparece quando o pipeline
+# avisa que ela está rodando.
 DISPLAYED_STEPS: tuple[StepName, ...] = (
     StepName.DOWNLOAD_MODELS,
     StepName.EXTRACT_AUDIO,
     StepName.SEPARATE,
     StepName.TRANSCRIBE,
     StepName.BUILD_SUBTITLES,
+    StepName.TRANSLATE,
     StepName.EXPORT,
 )
 NO_VIDEO_MESSAGE = "Escolha um vídeo."
@@ -57,6 +59,8 @@ class ScreenState:
     video: Path | None = None
     track: int | None = None  # None = todas as faixas misturadas
     language: str | None = None  # None = detectar automaticamente
+    target_language: str | None = None  # None = não traduzir
+    translation_quality: TranslationQuality = TranslationQuality.STANDARD
     precision: Precision = Precision.BALANCED
     max_chars: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -65,6 +69,11 @@ class ScreenState:
     subtitles: bool = True
     output_dir: Path | None = None  # None = a pasta do vídeo
     device: Device = Device.AUTO
+
+    @property
+    def translation_target(self) -> str | None:
+        """Idioma da tradução, se houver legenda para traduzir."""
+        return self.target_language if self.subtitles else None
 
 
 def validation_problem(state: ScreenState) -> str | None:
@@ -91,6 +100,8 @@ def build_job(state: ScreenState) -> JobConfig:
         output_dir=state.output_dir or state.video.parent,
         audio_track=state.track,
         source_language=state.language,
+        target_language=state.translation_target,
+        translation_quality=state.translation_quality,
         precision=state.precision,
         device=state.device,
         outputs=outputs,
@@ -121,7 +132,7 @@ def steps_to_run(state: ScreenState) -> tuple[StepName, ...]:
         outputs = OutputSelection(state.voice, state.background, state.subtitles)
     except InvalidDataError:
         return ()
-    return planned_steps(outputs)
+    return planned_steps(outputs, translate=state.translation_target is not None)
 
 
 class Controller(QObject):
@@ -188,6 +199,12 @@ class Controller(QObject):
             return None
         return self._choose_device(device, precision, self.hardware)
 
+    def natural_translation_problem(self, device: Device) -> str | None:
+        """Por que a tradução natural não está disponível, ou None se está (ou se não se sabe)."""
+        if self.hardware is None:
+            return None
+        return natural_translation_problem(device, self.hardware)
+
     # --- Vídeo -------------------------------------------------------------------------
 
     def load_video(self, path: Path) -> None:
@@ -226,7 +243,7 @@ class Controller(QObject):
         worker.finished.connect(self._on_worker_finished)
         self._worker = worker
         logger.info("Processando %s", job.input_path)
-        self.job_started.emit(planned_steps(job.outputs))
+        self.job_started.emit(steps_to_run(state))
         self.busy_changed.emit(True)
         worker.start()
 

@@ -10,7 +10,7 @@ import pytest
 
 from separador import config, preferences
 from separador.errors import PreferencesError
-from separador.models import Device, OutputSelection, Precision
+from separador.models import Device, OutputSelection, Precision, TranslationQuality
 from separador.preferences import (
     OutputMode,
     UserPreferences,
@@ -25,6 +25,8 @@ CUSTOM = UserPreferences(
     precision=Precision.MAX,
     device=Device.CPU,
     source_language="pt",
+    target_language="ja",
+    translation_quality=TranslationQuality.NATURAL,
     outputs=OutputSelection(voice=True, background=False, subtitles=True),
     max_chars_per_line=32,
     max_lines=1,
@@ -147,6 +149,8 @@ INVALID_VALUES: dict[str, list[object]] = {
     "precision": ["turbo", 3, None],
     "device": ["tpu", True],
     "source_language": ["xx", 5, ""],
+    "target_language": ["xx", 5, ""],
+    "translation_quality": ["ótima", 1, None],
     "outputs": [
         {"voice": False, "background": False, "subtitles": False},
         {"voice": "sim"},
@@ -298,3 +302,13 @@ def test_unwritable_folder_raises_preferences_error(tmp_path: Path) -> None:
     blocker.write_text("não é pasta", encoding="utf-8")
     with pytest.raises(PreferencesError):
         save_preferences(CUSTOM, blocker / "preferencias.json")
+
+
+def test_file_from_before_the_translation_keeps_the_other_choices(path: Path) -> None:
+    old = custom_dict()
+    del old["target_language"], old["translation_quality"]
+    write_json(path, old)
+    loaded = load_preferences(path)
+    assert loaded.target_language is None
+    assert loaded.translation_quality is TranslationQuality.STANDARD
+    assert loaded.source_language == CUSTOM.source_language

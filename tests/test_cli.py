@@ -27,10 +27,13 @@ from separador.models import (
     ProgressEvent,
     StepName,
     SubtitleRules,
+    SubtitleTranslationJob,
+    SubtitleTranslationResult,
+    TranslationQuality,
 )
 from separador.pipeline import REPORTED_TO_CALLER
 from separador.preferences import OutputMode, UserPreferences, load_preferences, save_preferences
-from tests.fakes import DEMUCS, LARGE, MEDIUM, SMALL, FakeModelStore
+from tests.fakes import DEMUCS, HY_MT_LARGE, LARGE, MEDIUM, SMALL, FakeModelStore
 
 runner = CliRunner()
 
@@ -191,11 +194,12 @@ def test_every_option_becomes_job_config(tmp_path: Path, pipeline: FakePipeline)
         "--saida", tmp_path / "saida",
         "--faixa", "1",
         "--idioma", "pt",
-        "--traduzir", "en",
+        "--traduzir", "EN",
+        "--traducao-natural",
         "--precisao", "maxima",
         "--dispositivo", "cpu",
         "--sem-voz",
-        "--sem-legenda",
+        "--sem-fundo",
         "--max-caracteres", "30",
         "--linhas", "3",
         "--manter-temporarios",
@@ -206,11 +210,28 @@ def test_every_option_becomes_job_config(tmp_path: Path, pipeline: FakePipeline)
     assert job.audio_track == 1
     assert job.source_language == "pt"
     assert job.target_language == "en"
+    assert job.translation_quality is TranslationQuality.NATURAL
     assert job.precision is Precision.MAX
     assert job.device is Device.CPU
-    assert job.outputs == OutputSelection(voice=False, background=True, subtitles=False)
+    assert job.outputs == OutputSelection(voice=False, background=False, subtitles=True)
     assert job.subtitle_rules == SubtitleRules(max_chars_per_line=30, max_lines=3)
     assert job.keep_work_files is True
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("--traduzir", "xx"),
+        ("--traduzir", "en", "--sem-legenda"),
+        ("--traducao-natural",),
+    ],
+)
+def test_invalid_translation_options(
+    tmp_path: Path, pipeline: FakePipeline, options: tuple[str, ...]
+) -> None:
+    result = invoke("processar", tmp_path / "a.mkv", *options)
+    assert result.exit_code == config.EXIT_USAGE
+    assert pipeline.jobs == []
 
 
 @pytest.mark.parametrize(
@@ -598,6 +619,13 @@ def test_models_download_uses_the_default_precision(store: FakeModelStore) -> No
     assert store.downloads == [MEDIUM]
 
 
+def test_models_download_with_translation(store: FakeModelStore) -> None:
+    command = ["modelos", "baixar", "--precisao", "rapida", "--traducao", "natural"]
+    result = runner.invoke(cli.app, command)
+    assert result.exit_code == config.EXIT_OK
+    assert store.downloads == [HY_MT_LARGE]
+
+
 def test_models_already_downloaded(store: FakeModelStore) -> None:
     result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "rapida"])
     assert result.exit_code == config.EXIT_OK
@@ -626,3 +654,94 @@ def test_models_invalid_precision(store: FakeModelStore) -> None:
     result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "otima"])
     assert result.exit_code == config.EXIT_USAGE
     assert store.downloads == []
+
+
+# --- traduzir -----------------------------------------------------------------------------
+
+
+class FakeSubtitleTranslator:
+    """Tradução falsa: "falha*" e "cancela*" no nome do arquivo escolhem o desfecho."""
+
+    def __init__(self) -> None:
+        self.jobs: list[SubtitleTranslationJob] = []
+        self.skip = False
+
+    def run(
+        self, job: SubtitleTranslationJob, on_progress: ProgressCallback, cancel: CancelToken
+    ) -> SubtitleTranslationResult:
+        self.jobs.append(job)
+        on_progress(ProgressEvent(StepName.TRANSLATE, 0.5, 0.5, "Traduzindo a legenda…"))
+        if job.input_path.name.startswith("falha"):
+            raise SeparadorError("Não foi possível traduzir.", "detalhe interno")
+        if job.input_path.name.startswith("cancela"):
+            raise ProcessingCancelled("Cancelado.")
+        output = None if self.skip else job.input_path.with_suffix(".en.srt")
+        return SubtitleTranslationResult(output, "pt", 7, 3.0, Device.CUDA, ("aviso de teste",))
+
+
+@pytest.fixture
+def translator(monkeypatch: pytest.MonkeyPatch) -> FakeSubtitleTranslator:
+    fake = FakeSubtitleTranslator()
+    monkeypatch.setattr(cli, "subtitle_translator_factory", lambda: fake)
+    return fake
+
+
+def test_translate_with_defaults(tmp_path: Path, translator: FakeSubtitleTranslator) -> None:
+    subtitle = tmp_path / "legenda.srt"
+    result = invoke("traduzir", subtitle, "--para", "en")
+    assert result.exit_code == config.EXIT_OK, result.output
+    assert translator.jobs == [SubtitleTranslationJob(subtitle.resolve(), "en")]
+    assert "legenda.en.srt" in result.output
+    assert "Português" in result.output
+    assert "Aviso: aviso de teste" in result.output
+
+
+def test_every_translate_option(tmp_path: Path, translator: FakeSubtitleTranslator) -> None:
+    result = invoke(
+        "traduzir", tmp_path / "a.srt",
+        "--para", "pt-BR",
+        "--de", "ja",
+        "--traducao-natural",
+        "--dispositivo", "cpu",
+        "--max-caracteres", "30",
+        "--linhas", "1",
+    )  # fmt: skip
+    assert result.exit_code == config.EXIT_OK, result.output
+    [job] = translator.jobs
+    assert (job.target_language, job.source_language) == ("pt", "ja")
+    assert job.quality is TranslationQuality.NATURAL
+    assert job.device is Device.CPU
+    assert job.subtitle_rules == SubtitleRules(max_chars_per_line=30, max_lines=1)
+
+
+def test_skipped_translation_shows_only_the_warning(
+    tmp_path: Path, translator: FakeSubtitleTranslator
+) -> None:
+    translator.skip = True
+    result = invoke("traduzir", tmp_path / "a.srt", "--para", "en")
+    assert result.exit_code == config.EXIT_OK
+    assert "Aviso: aviso de teste" in result.output
+    assert "Arquivo" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "message"),
+    [
+        ("falha.srt", config.EXIT_ERROR, "Erro: Não foi possível traduzir."),
+        ("cancela.srt", config.EXIT_CANCELLED, "Cancelado."),
+    ],
+)
+def test_translate_failures(
+    tmp_path: Path, translator: FakeSubtitleTranslator, name: str, code: int, message: str
+) -> None:
+    result = invoke("traduzir", tmp_path / name, "--para", "en")
+    assert result.exit_code == code
+    assert message in result.output
+
+
+@pytest.mark.parametrize("options", [(), ("--para", "xx"), ("--para", "en", "--de", "xx")])
+def test_translate_usage_errors(
+    tmp_path: Path, translator: FakeSubtitleTranslator, options: tuple[str, ...]
+) -> None:
+    assert invoke("traduzir", tmp_path / "a.srt", *options).exit_code == config.EXIT_USAGE
+    assert translator.jobs == []

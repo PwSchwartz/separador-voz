@@ -46,17 +46,17 @@ def build_cues(transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
 def rules_for_language(rules: SubtitleRules, language: str) -> SubtitleRules:
     """Regras ajustadas ao idioma do texto.
 
-    Nos idiomas sem espaços, os limites de tamanho e de velocidade são os do idioma, a
-    menos que os pedidos sejam ainda menores.
+    Nos idiomas com limites próprios (japonês, chinês e coreano), o tamanho da linha e a
+    velocidade de leitura são os do idioma, a menos que os pedidos sejam ainda menores.
     """
-    if not unspaced.is_unspaced(language):
+    if language not in config.SUBTITLE_LANGUAGE_MAX_CHARS:
         return replace(rules, language=language)
-    speed = config.SUBTITLE_UNSPACED_MAX_CHARS_PER_SECOND[language]
+    speed = config.SUBTITLE_LANGUAGE_MAX_CHARS_PER_SECOND[language]
     return replace(
         rules,
         language=language,
         max_chars_per_line=min(
-            rules.max_chars_per_line, config.SUBTITLE_UNSPACED_MAX_CHARS[language]
+            rules.max_chars_per_line, config.SUBTITLE_LANGUAGE_MAX_CHARS[language]
         ),
         max_chars_per_second=min(rules.max_chars_per_second, speed),
     )

@@ -11,6 +11,9 @@ _OUT_OF_MEMORY_MARKERS = (
     "out of memory",
     "cublas_status_alloc_failed",
     "cudaerrormemoryallocation",
+    # Vulkan (llama.cpp)
+    "erroroutofdevicememory",
+    "device memory allocation of size",
 )
 
 
@@ -27,7 +30,7 @@ def _causes(exc: BaseException) -> list[BaseException]:
 def is_cuda_out_of_memory(exc: BaseException) -> bool:
     """Indica se o erro (ou uma causa dele) é falta de memória na GPU."""
     return any(
-        isinstance(cause, (RuntimeError, MemoryError))
+        isinstance(cause, (RuntimeError, MemoryError, SeparadorError))
         and any(marker in str(cause).lower() for marker in _OUT_OF_MEMORY_MARKERS)
         for cause in _causes(exc)
     )

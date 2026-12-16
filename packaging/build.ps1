@@ -8,7 +8,8 @@
          grupo "build");
       2. confere a lista de licenças de terceiros e limpa os builds antigos;
       3. roda o PyInstaller (packaging/separador.spec);
-      4. copia o FFmpeg (build LGPL, baixada e conferida pelo SHA-256) e as licenças;
+      4. copia o FFmpeg (build LGPL), o llama.cpp (que executa a tradução), os dois baixados
+         e conferidos pelo SHA-256, e as licenças;
       5. testes de fumaça com os EXECUTÁVEIS, num ambiente com PATH reduzido (sem uv, sem
          Python e sem o FFmpeg do sistema, como num PC limpo);
       6. compila o instalador (packaging/installer.iss) com o ISCC do Inno Setup 6, em
@@ -23,8 +24,8 @@
     próprio app, no autoteste) é encerrado, e o build falha mostrando o título dela.
 
     Os modelos de IA continuam na pasta de dados do usuário (%LOCALAPPDATA%): se ainda
-    não estiverem lá, o teste de "processar" os baixa (precisa de internet). A
-    desinstalação de teste é silenciosa e, por isso, nunca apaga esses dados.
+    não estiverem lá, os testes de "processar" e "traduzir" os baixam (precisa de
+    internet). A desinstalação de teste é silenciosa e, por isso, nunca apaga esses dados.
 
 .PARAMETER FFmpegZip
     Zip de uma build "lgpl-shared" do FFmpeg já baixada. Sem ele, o script usa a build
@@ -258,8 +259,8 @@ function Invoke-Smoke {
     }
     $info.EnvironmentVariables['PATH'] = $PathValue
     foreach ($name in 'PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'VIRTUAL_ENV', 'CONDA_PREFIX',
-        'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON', 'SEPARADOR_FFMPEG_DIR', 'QT_PLUGIN_PATH',
-        'QT_QPA_PLATFORM_PLUGIN_PATH') {
+        'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON', 'SEPARADOR_FFMPEG_DIR', 'SEPARADOR_LLAMA_DIR',
+        'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH') {
         if ($info.EnvironmentVariables.ContainsKey($name)) { $info.EnvironmentVariables.Remove($name) }
     }
     $info.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
@@ -500,7 +501,7 @@ function Invoke-SilentInstall {
 
 function Test-Installed([string]$Directory) {
     foreach ($name in "$AppName.exe", "$CliName.exe", $AppLicenseFile, $NoticesFile,
-        'ffmpeg\ffmpeg.exe', '_internal', 'unins000.exe') {
+        'ffmpeg\ffmpeg.exe', 'llama\llama-server.exe', '_internal', 'unins000.exe') {
         if (-not (Test-Path -LiteralPath (Join-Path $Directory $name))) {
             Write-Host "    falta $name na pasta instalada"
             return $false
@@ -578,6 +579,31 @@ function Remove-TestInstallation([string]$TestRoot, [object]$OriginalPath) {
         Restore-UserPath $OriginalPath
     }
     if (Test-Path -LiteralPath $TestRoot) { Remove-Item -LiteralPath $TestRoot -Recurse -Force }
+}
+
+# --- Legenda traduzida --------------------------------------------------------------------
+
+function Get-SubtitleParts([string]$Path) {
+    # O início do primeiro bloco, o fim do último e o texto de uma legenda .srt.
+    $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
+    $times = @($lines | Where-Object { $_ -match '-->' })
+    if ($times.Count -eq 0) { return $null }
+    return [pscustomobject]@{
+        Start = ($times[0] -split ' --> ')[0]
+        End = ($times[-1] -split ' --> ')[1]
+        Text = (@($lines | Where-Object { $_ -match '\p{L}' }) -join ' ').Trim()
+    }
+}
+
+function Test-Translated([string]$Original, [string]$Translated) {
+    if (-not (Test-Path -LiteralPath $Translated)) {
+        Write-Host "    falta $Translated"
+        return $false
+    }
+    $before = Get-SubtitleParts $Original
+    $after = Get-SubtitleParts $Translated
+    return $null -ne $after -and $after.Start -eq $before.Start -and $after.End -eq $before.End -and
+        $after.Text -and $after.Text -ne $before.Text
 }
 
 # --- Vídeo sintético ---------------------------------------------------------------------
@@ -697,7 +723,7 @@ try {
         }
     }
 
-    Invoke-Phase 'FFmpeg e licenças' {
+    Invoke-Phase 'FFmpeg, llama.cpp e licenças' {
         $zip = $FFmpegZip
         if (-not $zip) {
             $zip = Join-Path $CacheDir ([IO.Path]::GetFileName($FFmpegUrl))
@@ -726,6 +752,15 @@ try {
         if ($LASTEXITCODE -ne 0) { Stop-Build 'O FFmpeg copiado não executa.' }
         if ($configuration -match '--enable-(gpl|nonfree)') {
             Stop-Build 'A build do FFmpeg não é LGPL (tem --enable-gpl ou --enable-nonfree).'
+        }
+        $llama = Join-Path $AppDir 'llama'
+        Invoke-Native 'Cópia do llama.cpp' {
+            uv run --no-sync python (Join-Path $Packaging 'llama_cpp.py') $llama
+        }
+        # O llama-server é outro processo: num PC sem o runtime do Visual C++, só acha estas
+        # DLLs se estiverem ao lado dele.
+        foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item -LiteralPath (Join-Path $AppDir "_internal\$name") -Destination $llama
         }
         Invoke-Native 'Cópia das licenças' {
             uv run --no-sync python (Join-Path $Packaging 'licencas.py') copiar $AppDir
@@ -784,6 +819,20 @@ try {
         Write-Host ($result.Output.Trim())
         Write-Host '    legenda.srt:'
         Get-Content -LiteralPath (Join-Path $folder 'legenda.srt') | ForEach-Object { Write-Host "      $_" }
+
+        # Na CPU, para valer em qualquer máquina. O espanhol é diferente dos dois idiomas em que a
+        # fala sintética pode estar.
+        $original = Join-Path $folder 'legenda.srt'
+        $translated = Join-Path $folder 'legenda.es.srt'
+        $result = Invoke-Smoke -Exe $cli -TimeoutSeconds 1800 `
+            -Arguments @('traduzir', $original, '--para', 'es', '--dispositivo', 'cpu')
+        Assert-Smoke "$CliName.exe traduzir (Hy-MT3 1.8B na CPU)" $result {
+            param($out)
+            Test-Translated $original $translated
+        }
+        Write-Host ($result.Output.Trim())
+        Write-Host '    legenda.es.srt:'
+        Get-Content -LiteralPath $translated -Encoding UTF8 | ForEach-Object { Write-Host "      $_" }
 
         $result = Invoke-Smoke -Exe $gui -Arguments $AutotestFlag -TimeoutSeconds 300 -NoOutput -AllowAppWindow
         Assert-Smoke "$AppName.exe $AutotestFlag" $result { param($out) $true }

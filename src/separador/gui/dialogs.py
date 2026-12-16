@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
 from separador import config
 from separador.errors import SeparadorError
 from separador.gui.models_dialog import ModelsDialog
+from separador.gui.translate_dialog import TranslateDialog, TranslateOptions
 from separador.model_manager import ModelManager
+from separador.translation_job import SubtitleTranslationRunner
 
 
 def video_file_filter() -> str:
@@ -144,6 +146,12 @@ class Dialogs:
         )
         return Path(name) if name else None
 
+    def choose_subtitle(self, parent: QWidget, start: Path | None) -> Path | None:
+        name, _ = QFileDialog.getOpenFileName(
+            parent, "Escolher legenda", str(start or ""), "Legendas (*.srt)"
+        )
+        return Path(name) if name else None
+
     def choose_folder(self, parent: QWidget, start: Path | None) -> Path | None:
         name = QFileDialog.getExistingDirectory(
             parent, "Escolher a pasta de saída", str(start or "")
@@ -183,6 +191,20 @@ class Dialogs:
             self.show_error(dialog, error, log_path)
 
         ModelsDialog(manager, self, show_error, parent).exec()
+
+    def show_translate(
+        self,
+        parent: QWidget,
+        translator: SubtitleTranslationRunner,
+        options: TranslateOptions,
+        log_path: Path | None,
+    ) -> None:
+        """Traduz um arquivo .srt que já existe."""
+
+        def show_error(dialog: QWidget, error: SeparadorError) -> None:
+            self.show_error(dialog, error, log_path)
+
+        TranslateDialog(translator, options, self, show_error, parent).exec()
 
     def confirm_delete_models(self, parent: QWidget, size: str) -> bool:
         """Pergunta se deve apagar todos os modelos baixados."""

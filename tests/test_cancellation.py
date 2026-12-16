@@ -7,7 +7,7 @@ import pytest
 
 from separador.cancellation import CancelToken
 from separador.errors import ProcessingCancelled
-from separador.models import Device, Precision
+from separador.models import Device, Precision, TranslationQuality
 from tests.fakes import FakeSeparator, FakeTranscriber, FakeTranslator
 
 
@@ -81,7 +81,10 @@ def test_fake_transcriber_respects_cancel(tmp_path: Path) -> None:
 
 
 def test_fake_translator_keeps_count_and_order() -> None:
-    result = FakeTranslator().translate(["um", "dois"], "pt", "en", CancelToken())
+    result = FakeTranslator().translate(
+        ["um", "dois"], "pt", "en", TranslationQuality.STANDARD, Device.CPU, ignore_progress,
+        CancelToken(),
+    )  # fmt: skip
     assert result == ["[en] um", "[en] dois"]
 
 
@@ -89,4 +92,6 @@ def test_fake_translator_respects_cancel() -> None:
     token = CancelToken()
     token.cancel()
     with pytest.raises(ProcessingCancelled):
-        FakeTranslator().translate(["um"], "pt", "en", token)
+        FakeTranslator().translate(
+            ["um"], "pt", "en", TranslationQuality.STANDARD, Device.CPU, ignore_progress, token
+        )
