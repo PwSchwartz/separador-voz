@@ -120,6 +120,7 @@ Outros pacotes Python incluídos
     annotated-doc            MIT
     annotated-types          MIT
     anyio                    MIT
+    budoux                   Apache-2.0
     cffi                     MIT-0
     click                    BSD-3-Clause
     colorama                 BSD-3-Clause

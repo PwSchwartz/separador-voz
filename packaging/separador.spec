@@ -31,6 +31,7 @@ ICON = str(PACKAGING / "icone.ico")
 DATAS = [
     *collect_data_files("separador"),  # style.qss e icons/ da interface
     *collect_data_files("faster_whisper"),  # assets/silero_vad_v6.onnx (filtro de voz)
+    *collect_data_files("budoux"),  # models/*.json (expressões em japonês e chinês)
     *collect_data_files("demucs"),  # remote/*.yaml e files.txt (catálogo de modelos)
 ]
 BINARIES = [

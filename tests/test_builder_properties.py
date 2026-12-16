@@ -4,13 +4,17 @@ Geram transcrições e regras aleatórias válidas e conferem as garantias que o
 blocos devem cumprir sempre.
 """
 
+import re
 from dataclasses import dataclass
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from separador import config
 from separador.models import Cue, Segment, SubtitleRules, Transcript, Word
-from separador.subtitles.builder import build_cues
+from separador.subtitles.builder import build_cues, rules_for_language
+from separador.subtitles.unspaced import display_width
+from separador.subtitles.wrap import wrap_text
 
 LETTERS = "abcdefghijklmnopqrstuvwxyzáéíóúãõçABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -53,7 +57,7 @@ def subtitle_rules(draw: st.DrawFn) -> SubtitleRules:
     )
 
 
-def make_transcript(segments: list[list[RawWord]]) -> Transcript:
+def make_transcript(segments: list[list[RawWord]], language: str = "pt") -> Transcript:
     """Transcrição com tempos crescentes a partir das palavras sorteadas."""
     built: list[Segment] = []
     time = 0.0
@@ -66,7 +70,7 @@ def make_transcript(segments: list[list[RawWord]]) -> Transcript:
             time = end
         text = " ".join(w.text for w in words)
         built.append(Segment(text, words[0].start, words[-1].end, tuple(words)))
-    return Transcript(language="pt", segments=tuple(built))
+    return Transcript(language=language, segments=tuple(built))
 
 
 def words_per_cue(cues: list[Cue], words: tuple[Word, ...]) -> list[list[Word]]:
@@ -116,3 +120,108 @@ def test_cue_invariants(segments: list[list[RawWord]], rules: SubtitleRules) -> 
             natural_end = max(w.end for w in group)
             if cue.end > natural_end + 1e-9:  # houve extensão
                 assert following.start - cue.end >= rules.min_gap - 1e-9
+
+
+# --- Idiomas sem espaços entre as palavras ----------------------------------------------
+
+KANJI_AND_KANA = (
+    "敵気後武器回復今日動画見待宝箱开始游戏我们现在あいうえおかきくけことのにはをがセブポイント"
+)
+CLOSING = "。、！？，…」"
+# Trechos que não podem ser cortados: letras latinas e números.
+LATIN_RUN = re.compile(r"[A-Za-z0-9]+")
+
+full_width_body = st.text(KANJI_AND_KANA, min_size=1, max_size=4)
+unspaced_word = st.builds(
+    RawWord,
+    st.builds(
+        lambda body, mark: body + mark,
+        st.one_of(
+            full_width_body,
+            full_width_body,
+            st.sampled_from(["OK", "7", "000", "Boss", "Anticonstitutional", "敵" * 40]),
+        ),
+        st.sampled_from(["", "", "", "", "。", "、", "！", "？", ",", "?", "っ", "ー", "…", "「"]),
+    ),
+    st.floats(0.0, 2.0, allow_nan=False),
+    st.floats(0.01, 1.5, allow_nan=False),
+)
+# De vez em quando a pontuação (ou um kana pequeno) vem num pedaço só dela.
+loose_mark = st.builds(
+    RawWord,
+    st.sampled_from(["。", "、", "！", "ー", "っ", "」"]),
+    st.floats(0.0, 1.0, allow_nan=False),
+    st.floats(0.01, 0.5, allow_nan=False),
+)
+unspaced_segment = st.builds(
+    lambda first, rest: [first, *rest],
+    unspaced_word,
+    st.lists(st.one_of(unspaced_word, unspaced_word, loose_mark), max_size=20),
+)
+unspaced_language = st.sampled_from(sorted(config.LANGUAGES_WITHOUT_SPACES))
+
+
+def same_marks(text: str) -> str:
+    """Texto sem espaços e com a pontuação latina e a do idioma igualadas."""
+    return re.sub(r"\s", "", text).translate(str.maketrans("、，？！", ",,?!"))
+
+
+def breakable(line: str) -> bool:
+    """Indica se a linha poderia ser dividida em algum ponto."""
+    return any(
+        not (
+            LATIN_RUN.fullmatch(before + after)
+            or after in config.SUBTITLE_NO_LINE_START | config.SUBTITLE_SMALL_KANA
+            or before in config.SUBTITLE_NO_LINE_END
+        )
+        for before, after in zip(line, line[1:], strict=False)
+    )
+
+
+def check_unspaced_lines(lines: tuple[str, ...], max_chars: int) -> None:
+    for line in lines:
+        assert line == line.strip() != ""
+        assert line[0] not in config.SUBTITLE_NO_LINE_START
+        assert display_width(line) <= max_chars or not breakable(line)
+        # Só há espaço entre letras latinas, nunca entre caracteres japoneses ou chineses.
+        for index in (i for i, char in enumerate(line) if char == " "):
+            assert display_width(line[index - 1] + line[index + 1]) == 1
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(unspaced_segment, max_size=6), subtitle_rules(), unspaced_language)
+def test_unspaced_cue_invariants(
+    segments: list[list[RawWord]], rules: SubtitleRules, language: str
+) -> None:
+    transcript = make_transcript(segments, language)
+    cues = build_cues(transcript, rules)
+    applied = rules_for_language(rules, language)
+    assert applied.max_chars_per_line <= config.SUBTITLE_UNSPACED_MAX_CHARS[language]
+
+    # Todo o texto aparece, na mesma ordem, sem duplicar nem perder nada.
+    spoken = "".join(word.text for word in transcript.words)
+    assert same_marks("".join("".join(cue.lines) for cue in cues)) == same_marks(spoken)
+    assert [cue.index for cue in cues] == list(range(1, len(cues) + 1))
+
+    for cue in cues:
+        assert 1 <= len(cue.lines) <= rules.max_lines
+        check_unspaced_lines(cue.lines, applied.max_chars_per_line)
+    if cues:
+        assert cues[0].start == transcript.words[0].start
+    for cue, following in zip(cues, cues[1:], strict=False):
+        assert cue.start < cue.end <= following.start
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    st.text(KANJI_AND_KANA + CLOSING + "「ーっOK7 ", max_size=60),
+    st.integers(2, 16),
+    unspaced_language,
+)
+def test_unspaced_wrap_invariants(body: str, max_chars: int, language: str) -> None:
+    text = "敵" + body
+    lines = wrap_text(text, max_chars, 99, language)
+    assert same_marks("".join(lines)) == same_marks(text)
+    for line in lines:
+        assert line[0] not in config.SUBTITLE_NO_LINE_START
+        assert display_width(line) <= max_chars or not breakable(line)

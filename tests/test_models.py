@@ -2,6 +2,7 @@
 
 import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -240,8 +241,9 @@ def test_subtitle_rules_defaults() -> None:
 )
 @pytest.mark.parametrize("value", [0, -1])
 def test_subtitle_rules_must_be_positive(field_name: str, value: int) -> None:
+    changes: dict[str, Any] = {field_name: value}
     with pytest.raises(InvalidDataError):
-        SubtitleRules(**{field_name: value})
+        SubtitleRules(**changes)
 
 
 @pytest.mark.parametrize(("min_d", "max_d"), [(3.0, 3.0), (4.0, 3.0)])

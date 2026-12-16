@@ -203,6 +203,9 @@ class SubtitleRules:
     pause_split: float = 0.6
     max_chars_per_second: float = 17.0  # velocidade máxima de leitura
     min_gap: float = 0.08  # intervalo mínimo entre blocos, em segundos
+    # Idioma do texto: decide a junção das palavras e a quebra das linhas. É preenchido por
+    # rules_for_language a partir da transcrição; None segue as regras gerais, com espaços.
+    language: str | None = None
 
     def __post_init__(self) -> None:
         values = {

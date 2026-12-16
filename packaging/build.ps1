@@ -736,6 +736,12 @@ try {
                 Stop-Build "$name não foi copiado para a pasta do app."
             }
         }
+        # Lidos só em vídeos em japonês ou chinês: a falta não apareceria nos testes abaixo.
+        foreach ($name in 'ja.json', 'zh-hans.json') {
+            if (-not (Test-Path -LiteralPath (Join-Path $AppDir "_internal\budoux\models\$name"))) {
+                Stop-Build "O modelo $name do BudouX não foi incluído no app."
+            }
+        }
     }
 
     Invoke-Phase 'Testes de fumaça (PATH reduzido)' {

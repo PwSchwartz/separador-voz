@@ -1,6 +1,6 @@
 [project]
 name = "separador"
-version = "2.1.0"
+version = "2.1.1"
 description = "Separa voz e fundo de gravações de gameplay e gera legendas .srt."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -10,6 +10,7 @@ authors = [
 ]
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "budoux>=0.10.5",
     "demucs>=4.1.0",
     "faster-whisper>=1.2",
     "julius>=0.2.8",

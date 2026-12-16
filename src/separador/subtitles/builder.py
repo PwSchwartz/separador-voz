@@ -5,29 +5,34 @@ no início da sua primeira palavra. Depois o fim de cada bloco é estendido para
 respeitar a duração mínima e a velocidade de leitura, sem invadir o próximo.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from separador import config
-from separador.errors import SubtitleError
-from separador.models import Cue, SubtitleRules, Transcript
-from separador.subtitles.wrap import is_weak_word, normalize_text, wrap_text
+from separador.models import Cue, Segment, SubtitleRules, Transcript
+from separador.subtitles import unspaced
+from separador.subtitles.wrap import is_weak_word, lines_needed, normalize_text, wrap_text
 
 
 @dataclass(frozen=True, slots=True)
 class TimedWord:
-    """Palavra com tempos saneados e o índice do segmento do Whisper de onde veio."""
+    """Palavra com tempos saneados e o índice do segmento do Whisper de onde veio.
+
+    Nos idiomas sem espaços, é uma expressão de vários caracteres (unspaced.Phrase).
+    """
 
     text: str
     start: float
     end: float
     segment: int
+    space_before: bool = True
 
 
 def build_cues(transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
     """Blocos de legenda numerados de 1 a n, em ordem e sem sobreposição."""
-    words = timed_words(transcript)
+    rules = rules_for_language(rules, transcript.language)
+    words = timed_words(transcript, rules)
     if not words:
         return []
     groups = group_words(words, rules)
@@ -38,7 +43,26 @@ def build_cues(transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
     return cues
 
 
-def timed_words(transcript: Transcript) -> list[TimedWord]:
+def rules_for_language(rules: SubtitleRules, language: str) -> SubtitleRules:
+    """Regras ajustadas ao idioma do texto.
+
+    Nos idiomas sem espaços, os limites de tamanho e de velocidade são os do idioma, a
+    menos que os pedidos sejam ainda menores.
+    """
+    if not unspaced.is_unspaced(language):
+        return replace(rules, language=language)
+    speed = config.SUBTITLE_UNSPACED_MAX_CHARS_PER_SECOND[language]
+    return replace(
+        rules,
+        language=language,
+        max_chars_per_line=min(
+            rules.max_chars_per_line, config.SUBTITLE_UNSPACED_MAX_CHARS[language]
+        ),
+        max_chars_per_second=min(rules.max_chars_per_second, speed),
+    )
+
+
+def timed_words(transcript: Transcript, rules: SubtitleRules) -> list[TimedWord]:
     """Palavras em ordem, sem as vazias, com inícios estritamente crescentes.
 
     Tempos reais já crescentes ficam intactos; só empates ou recuos (raros no
@@ -46,15 +70,33 @@ def timed_words(transcript: Transcript) -> list[TimedWord]:
     """
     words: list[TimedWord] = []
     for segment_index, segment in enumerate(transcript.segments):
-        for word in segment.words:
-            text = word.text.strip()
-            if not text:
-                continue
+        for word in segment_words(segment, segment_index, rules, words[-1].text if words else ""):
             start = word.start
             if words and start < words[-1].start + config.SUBTITLE_TIME_EPSILON:
                 start = words[-1].start + config.SUBTITLE_TIME_EPSILON
-            words.append(TimedWord(text, start, max(word.end, start), segment_index))
+            words.append(replace(word, start=start, end=max(word.end, start)))
     return words
+
+
+def segment_words(
+    segment: Segment, index: int, rules: SubtitleRules, previous: str
+) -> Iterator[TimedWord]:
+    """Palavras não vazias do segmento ou, nos idiomas sem espaços, as suas expressões.
+
+    `previous` é a última palavra do segmento anterior ("" se não houver).
+    """
+    language = rules.language
+    if language is None or not unspaced.is_unspaced(language):
+        for word in segment.words:
+            if text := word.text.strip():
+                yield TimedWord(text, word.start, word.end, index)
+        return
+    found = unspaced.phrases(segment, language, rules.pause_split, rules.max_chars_per_line)
+    for position, phrase in enumerate(found):
+        space = phrase.space_before or (
+            position == 0 and unspaced.needs_space(previous, phrase.text)
+        )
+        yield TimedWord(phrase.text, phrase.start, phrase.end, index, space)
 
 
 class CloseReason(StrEnum):
@@ -99,7 +141,7 @@ def close_reason(
         return CloseReason.DURATION
     if not fits(text_of([*current, following]), rules):
         return CloseReason.CAPACITY
-    fill = len(text_of(current)) / capacity(rules)
+    fill = text_width(text_of(current), rules) / capacity(rules)
     if following.segment != last.segment and fill >= config.SUBTITLE_SEGMENT_BREAK_MIN_FILL:
         return CloseReason.SEGMENT
     if ends_sentence(last.text) and fill >= config.SUBTITLE_SENTENCE_BREAK_MIN_FILL:
@@ -119,7 +161,7 @@ def best_cut(words: Sequence[TimedWord], start: int, end: int, rules: SubtitleRu
     candidates = [
         cut
         for cut in range(start + 1, end + 1)
-        if cut == end or len(text_of(words[start:cut])) >= min_chars
+        if cut == end or text_width(text_of(words[start:cut]), rules) >= min_chars
     ]
     return min(
         candidates,
@@ -137,7 +179,7 @@ def natural_end(words: Sequence[TimedWord], cut: int, rules: SubtitleRules) -> i
     A busca para assim que a sobra passa da capacidade, pois aí já não cabe num bloco.
     """
     limit = capacity(rules)
-    chars = len(words[cut].text)
+    chars = text_width(words[cut].text, rules)
     index = cut + 1
     while index < len(words) and chars <= limit:
         previous, word = words[index - 1], words[index]
@@ -145,23 +187,24 @@ def natural_end(words: Sequence[TimedWord], cut: int, rules: SubtitleRules) -> i
             break
         if word.start - previous.end >= rules.pause_split:
             break
-        chars += 1 + len(word.text)
+        chars += text_width(" " * word.space_before + word.text, rules)
         index += 1
     return index
 
 
 def cut_cost(block: Sequence[TimedWord], tail: Sequence[TimedWord], rules: SubtitleRules) -> float:
     """Nota de um ponto de quebra (menor é melhor), com os pesos de SUBTITLE_CUT_*."""
-    block_chars = len(text_of(block))
+    block_chars = text_width(text_of(block), rules)
     tail_text = text_of(tail)
+    tail_chars = text_width(tail_text, rules)
     total = capacity(rules)
     cost = -punctuation_bonus(block[-1].text)
     if is_weak_word(block[-1].text):
         cost += config.SUBTITLE_CUT_WEAK_PENALTY
-    if len(tail_text) < config.SUBTITLE_CUT_SHORT_TAIL_FRACTION * total:
+    if tail_chars < config.SUBTITLE_CUT_SHORT_TAIL_FRACTION * total:
         cost += config.SUBTITLE_CUT_SHORT_TAIL_PENALTY
     if fits(tail_text, rules):
-        cost += config.SUBTITLE_CUT_BALANCE_WEIGHT * abs(block_chars - len(tail_text)) / total
+        cost += config.SUBTITLE_CUT_BALANCE_WEIGHT * abs(block_chars - tail_chars) / total
     else:
         cost += config.SUBTITLE_CUT_FILL_WEIGHT * (total - block_chars) / total
     return cost
@@ -178,7 +221,12 @@ def punctuation_bonus(word: str) -> float:
 
 def text_of(words: Sequence[TimedWord]) -> str:
     """Texto normalizado de um grupo de palavras."""
-    return normalize_text(" ".join(word.text for word in words))
+    return normalize_text("".join(" " * word.space_before + word.text for word in words))
+
+
+def text_width(text: str, rules: SubtitleRules) -> float:
+    """Tamanho do texto, na unidade dos limites do idioma."""
+    return unspaced.display_width(text) if unspaced.is_unspaced(rules.language) else len(text)
 
 
 def capacity(rules: SubtitleRules) -> int:
@@ -188,15 +236,11 @@ def capacity(rules: SubtitleRules) -> int:
 
 def fits(text: str, rules: SubtitleRules) -> bool:
     """Indica se o texto cabe nas linhas de um bloco."""
-    try:
-        wrap_text(text, rules.max_chars_per_line, rules.max_lines)
-    except SubtitleError:
-        return False
-    return True
+    return lines_needed(text, rules.max_chars_per_line, rules.language) <= rules.max_lines
 
 
 def ends_sentence(text: str) -> bool:
-    """Indica se a palavra termina com pontuação final (. ? ! …)."""
+    """Indica se a palavra termina com pontuação final (SUBTITLE_SENTENCE_END)."""
     return text.endswith(config.SUBTITLE_SENTENCE_END)
 
 
@@ -207,15 +251,15 @@ def make_cue(
     text = text_of(group)
     start = group[0].start
     natural_end = max(max(word.end for word in group), start + config.SUBTITLE_TIME_EPSILON)
-    end = extended_end(start, natural_end, len(text), next_start, rules)
-    lines = wrap_text(text, rules.max_chars_per_line, rules.max_lines)
+    end = extended_end(start, natural_end, text_width(text, rules), next_start, rules)
+    lines = wrap_text(text, rules.max_chars_per_line, rules.max_lines, rules.language)
     return Cue(index=index, start=start, end=end, lines=lines)
 
 
 def extended_end(
     start: float,
     natural_end: float,
-    chars: int,
+    chars: float,
     next_start: float | None,
     rules: SubtitleRules,
 ) -> float:

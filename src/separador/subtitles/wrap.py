@@ -9,6 +9,7 @@ from collections.abc import Iterator, Sequence
 
 from separador import config
 from separador.errors import SubtitleError
+from separador.subtitles import unspaced
 
 Lines = tuple[str, ...]
 
@@ -20,8 +21,12 @@ def normalize_text(text: str) -> str:
     return _SPACE_BEFORE_PUNCTUATION.sub(r"\1", " ".join(text.split()))
 
 
-def wrap_text(text: str, max_chars: int, max_lines: int) -> Lines:
+def wrap_text(text: str, max_chars: int, max_lines: int, language: str | None = None) -> Lines:
     """Divide o texto em até `max_lines` linhas de até `max_chars`, sem quebrar palavras.
+
+    Nos idiomas sem espaços (LANGUAGES_WITHOUT_SPACES), a quebra é entre expressões ou, se
+    assim não couber, entre caracteres, sem começar linha com pontuação de fechamento; ver
+    o módulo unspaced. Nos demais idiomas, as regras são estas:
 
     Preferências, nesta ordem: uma linha só; o menor número de linhas; linhas
     equilibradas (até SUBTITLE_WRAP_BALANCE_TOLERANCE caracteres da melhor
@@ -34,16 +39,34 @@ def wrap_text(text: str, max_chars: int, max_lines: int) -> Lines:
         raise SubtitleError(
             "Regras de legenda inválidas.", detail=f"max_chars={max_chars}, max_lines={max_lines}"
         )
-    words = normalize_text(text).split()
-    if not words:
+    text = normalize_text(text)
+    if not text:
         return ()
+    if language is not None and unspaced.is_unspaced(language):
+        text = unspaced.without_extra_spaces(text)
+        units = unspaced.phrase_units(text, max_chars, language)
+        if unspaced.line_count(units, max_chars) > max_lines:
+            units = unspaced.character_units(text)
+        _check_line_count(unspaced.line_count(units, max_chars), max_chars, max_lines, text)
+        return unspaced.wrap(units, max_chars)
+    words = text.split()
     line_count = minimum_line_count(words, max_chars)
+    _check_line_count(line_count, max_chars, max_lines, text)
+    return _best_split(list(_splits(words, line_count, max_chars)))
+
+
+def _check_line_count(line_count: int, max_chars: int, max_lines: int, text: str) -> None:
     if line_count > max_lines:
         raise SubtitleError(
-            f"O texto não cabe em {max_lines} linha(s) de {max_chars} caracteres.",
-            detail=" ".join(words),
+            f"O texto não cabe em {max_lines} linha(s) de {max_chars} caracteres.", detail=text
         )
-    return _best_split(list(_splits(words, line_count, max_chars)))
+
+
+def lines_needed(text: str, max_chars: int, language: str | None = None) -> int:
+    """Menor número de linhas do texto (já normalizado) sem cortar palavras ou expressões."""
+    if language is not None and unspaced.is_unspaced(language):
+        return unspaced.line_count(unspaced.phrase_units(text, max_chars, language), max_chars)
+    return minimum_line_count(text.split(), max_chars)
 
 
 def minimum_line_count(words: Sequence[str], max_chars: int) -> int:

@@ -106,6 +106,15 @@ wheels = [
 ]
 
 [[package]]
+name = "budoux"
+version = "0.10.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/3e/d6fc903a47054a15c275a9b4de918a2d9f55a4e9aae3c057000a1d24c1a5/budoux-0.10.5.tar.gz", hash = "sha256:a8091382680ecafcc7d764ea1dedd0eedcf917734c4f7b9d385410e747a52399", size = 124482, upload-time = "2026-12-02T04:11:09.881Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/e0/fbd785a89e106379b4bc683c825d7653228c0b8d59af51e51f6e74b200b5/budoux-0.10.5-py3-none-any.whl", hash = "sha256:9b23993b2c4ae1ff8efff7ffaa0fc661412d1ecdb7eac3c7c5c12398e3eed8f6", size = 115425, upload-time = "2026-12-02T04:11:08.544Z" },
+]
+
+[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1222,9 +1231,10 @@ wheels = [
 
 [[package]]
 name = "separador"
-version = "2.1.0"
+version = "2.1.1"
 source = { editable = "." }
 dependencies = [
+    { name = "budoux" },
     { name = "demucs" },
     { name = "faster-whisper" },
     { name = "julius" },
@@ -1255,6 +1265,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "budoux", specifier = ">=0.10.5" },
     { name = "demucs", specifier = ">=4.1.0" },
     { name = "faster-whisper", specifier = ">=1.2" },
     { name = "julius", specifier = ">=0.2.8" },

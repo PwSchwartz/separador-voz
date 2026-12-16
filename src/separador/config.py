@@ -10,7 +10,7 @@ from separador.models import Device, Precision, StepName
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "2.1.0"
+APP_VERSION: Final[str] = "2.1.1"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -282,9 +282,12 @@ HALLUCINATION_COMPRESSION_RATIO: Final[float] = 2.4
 
 # Legendas
 # Pontuação depois da qual uma quebra de linha fica natural.
-SUBTITLE_BREAK_PUNCTUATION: Final[tuple[str, ...]] = (".", ",", ";", ":", "?", "!", "…")
+SUBTITLE_BREAK_PUNCTUATION: Final[tuple[str, ...]] = (
+    *(".", ",", ";", ":", "?", "!", "…"),
+    *("。", "、", "，", "；", "：", "？", "！"),
+)
 # Pontuação que encerra uma frase (candidata a fechar o bloco).
-SUBTITLE_SENTENCE_END: Final[tuple[str, ...]] = (".", "?", "!", "…")
+SUBTITLE_SENTENCE_END: Final[tuple[str, ...]] = (".", "?", "!", "…", "。", "？", "！")
 # Palavras curtas que ficam mal no fim de uma linha (artigos, preposições, conjunções).
 SUBTITLE_WEAK_LINE_ENDINGS: Final[frozenset[str]] = frozenset(
     {"a", "o", "as", "os", "e", "de", "da", "do", "em", "um", "uma", "que"}
@@ -298,7 +301,7 @@ SUBTITLE_SEGMENT_BREAK_MIN_FILL: Final[float] = 0.3
 # Depois de pontuação final, fecha o bloco se ele já ocupa esta fração da capacidade.
 SUBTITLE_SENTENCE_BREAK_MIN_FILL: Final[float] = 0.5
 # Pontuação de oração (vírgula etc.): ponto de quebra bom, mas pior que fim de frase.
-SUBTITLE_CLAUSE_PUNCTUATION: Final[tuple[str, ...]] = (",", ";", ":")
+SUBTITLE_CLAUSE_PUNCTUATION: Final[tuple[str, ...]] = (",", ";", ":", "、", "，", "；", "：")
 
 # Escolha do ponto de quebra quando um bloco fecha por falta de espaço.
 # Cada candidato recebe uma nota (custo); vence o menor, e no empate o mais à frente.
@@ -324,6 +327,45 @@ SUBTITLE_CUT_BALANCE_WEIGHT: Final[float] = 2.0
 # Se a sobra não cabe num bloco, custo por espaço vazio no bloco (em frações da
 # capacidade): sem como equilibrar, prefere aproveitar o bloco.
 SUBTITLE_CUT_FILL_WEIGHT: Final[float] = 1.0
+# Idiomas escritos sem espaços entre as palavras (código do Whisper): as palavras são
+# juntadas direto, as linhas quebram entre caracteres e valem os limites abaixo. O coreano
+# usa espaços e segue as regras gerais.
+LANGUAGES_WITHOUT_SPACES: Final[frozenset[str]] = frozenset({"ja", "zh"})
+# Máximo de caracteres por linha nesses idiomas. Um caractere ocupa a largura de dois
+# latinos e diz bem mais, por isso o limite é bem menor que os 42 do alfabeto latino. São os
+# valores dos guias de legendas da Netflix: 13 para japonês e 16 para chinês simplificado.
+# O máximo escolhido pelo usuário só vale se for menor.
+SUBTITLE_UNSPACED_MAX_CHARS: Final[dict[str, int]] = {"ja": 13, "zh": 16}
+SUBTITLE_UNSPACED_LIMITS_HINT: Final[str] = (
+    "No máximo "
+    + " e ".join(
+        f"{limit} em {SPOKEN_LANGUAGES[language].lower()}"
+        for language, limit in SUBTITLE_UNSPACED_MAX_CHARS.items()
+    )
+    + "."
+)
+# Velocidade de leitura nesses idiomas, em caracteres por segundo: 9 no guia da Netflix para
+# chinês; 4 é o valor usual em legendas japonesas. Só estende o bloco quando há espaço.
+SUBTITLE_UNSPACED_MAX_CHARS_PER_SECOND: Final[dict[str, float]] = {"ja": 4.0, "zh": 9.0}
+# Largura de letras latinas, números e espaços, contada em caracteres de largura inteira.
+SUBTITLE_HALF_WIDTH: Final[float] = 0.5
+# Equivalente a SUBTITLE_WRAP_BALANCE_TOLERANCE para as linhas curtas desses idiomas.
+SUBTITLE_UNSPACED_BALANCE_TOLERANCE: Final[float] = 6
+# Pontuação latina que o Whisper mistura nesses textos → a do idioma.
+SUBTITLE_FULL_WIDTH_PUNCTUATION: Final[dict[str, dict[str, str]]] = {
+    "ja": {",": "、", "?": "？", "!": "！"},
+    "zh": {",": "，", "?": "？", "!": "！"},
+}
+# Nunca começam uma linha ou um bloco: pontuação de fechamento.
+SUBTITLE_NO_LINE_START: Final[frozenset[str]] = frozenset(
+    "。、，．！？：；…‥・」』）】》〉〕］｝”’.,!?:;)]}%％々"
+)
+# Nunca terminam uma linha ou um bloco: pontuação de abertura.
+SUBTITLE_NO_LINE_END: Final[frozenset[str]] = frozenset("「『（【《〈〔［｛“‘([{")
+# Kana pequenos e o sinal de alongamento: ficam junto do caractere anterior.
+SUBTITLE_SMALL_KANA: Final[frozenset[str]] = frozenset(
+    "ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
+)
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
 

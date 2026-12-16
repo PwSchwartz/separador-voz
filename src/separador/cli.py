@@ -226,7 +226,12 @@ def process(
     ] = False,
     max_chars: Annotated[
         int,
-        typer.Option("--max-caracteres", metavar="N", min=1, help="Caracteres por linha."),
+        typer.Option(
+            "--max-caracteres",
+            metavar="N",
+            min=1,
+            help=f"Caracteres por linha. {config.SUBTITLE_UNSPACED_LIMITS_HINT}",
+        ),
     ] = _DEFAULT_RULES.max_chars_per_line,
     max_lines: Annotated[
         int, typer.Option("--linhas", metavar="N", min=1, help="Linhas por bloco de legenda.")

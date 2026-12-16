@@ -252,6 +252,7 @@ class MainWindow(QMainWindow):
         self.max_chars = QSpinBox()
         self.max_chars.setRange(*config.GUI_MAX_CHARS_RANGE)
         self.max_chars.setValue(ScreenState().max_chars)
+        self.max_chars.setToolTip(config.SUBTITLE_UNSPACED_LIMITS_HINT)
         self.max_lines = QSpinBox()
         self.max_lines.setRange(*config.GUI_MAX_LINES_RANGE)
         self.max_lines.setValue(ScreenState().max_lines)
