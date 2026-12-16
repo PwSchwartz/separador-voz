@@ -31,3 +31,34 @@
 - Ao terminar um passo, todos os comandos acima devem passar, e o commit usa o formato "<passo>: <descrição>".
 - Em caso de dúvida de arquitetura, pergunte antes de implementar.
 - Antes do commit, confira que nenhum teste de integração foi pulado. Se o FFmpeg ou o uv não forem encontrados no terminal, pare e avise em vez de seguir.
+
+## Estado do projeto
+Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
+
+**Versão atual:** 2.1.1 (passo 3.0.1). **Próximo passo:** 3.1 parte 2, tradução das legendas com o Hy-MT3 (a parte 1 foi só avaliação).
+
+### Publicar uma versão
+1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
+2. Rodar `packaging\build.ps1` completo (cerca de 16 min): gera o app e o instalador e testa os dois.
+3. Commit, tag anotada `vX.Y.Z` e push da `main` e da tag. O `release.yml` confere a tag, refaz o build e publica a Release no GitHub (cerca de 25 min).
+4. Conferir a Release: o `.exe`, todos os `.bin` e o `SHA256SUMS.txt`. O instalador é dividido porque o GitHub limita cada arquivo a 2 GB; as partes precisam ficar na mesma pasta.
+
+### Decisões tomadas
+- **Licença:** GPL-3.0-or-later, porque o PyAV traz o x264 e o x265 (GPL). Dependência nova entra em `packaging/LICENCAS-TERCEIROS.txt`.
+- **Commits:** repositório público; usar só o e-mail noreply do GitHub (já no `user.email` local).
+- **Tradução:** só o Hy-MT3 (Apache-2.0), via llama.cpp, sempre direta, sem passar pelo inglês. 1.8B Q4 é o padrão; 7B Q4 é a "tradução natural" opcional.
+  - Sem NLLB: a licença CC-BY-NC não combina com um app GPL que outros podem redistribuir.
+  - Sem OPUS-MT: qualidade menor, e seria preciso converter e hospedar um modelo por par de idiomas.
+- **Modelos de tradução:** fixar a revisão e o SHA-256 no código, porque a licença pode mudar entre versões. Whisper e Demucs ainda não são fixados: usam a revisão atual do Hugging Face e o SHA-256 que ele informa.
+- **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano segue as regras gerais. Ver `subtitles/unspaced.py`.
+
+### Materiais de teste (fora do repositório)
+- `C:\dev\teste-real\avaliacao_traducao.md`: relatório da tradução, com a proposta para implementar (seções 6, 8 e 10).
+- `C:\dev\teste-real\legenda_oficial_en.srt` e `legenda_oficial_ptbr.srt`: legendas oficiais do Tears of Steel; a nossa está em `tears_of_steel_720p\legenda.srt`.
+- `tools/`: scripts que repetem as medições (não entram no app).
+
+### Cuidados aprendidos
+- **Threads da GUI (2.1):** o `finished` de uma QThread chega antes de ela terminar, e apagá-la nessa hora derruba o programa. Criar sem pai e liberar sempre com `release_thread` (`gui/controller.py`).
+- **PATH no build:** o PyInstaller pode pegar DLLs de outros programas, como o OpenSSL do Git, e quebrar o app. O `separador.spec` recusa binários de fora do ambiente; não afrouxar essa checagem.
+- **Testes e builds nunca abrem janelas nem esperam clique.** O Inno Setup abre diálogos mesmo em `/VERYSILENT`: usar o `Invoke-Smoke` do `build.ps1`, que encerra o processo se surgir uma janela.
+- **Dados do usuário:** testes não podem tocar nas preferências nem nos modelos em `%LOCALAPPDATA%\Separador de Voz e Legendas`.
