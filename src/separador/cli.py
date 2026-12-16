@@ -31,8 +31,10 @@ from rich.text import Text
 
 from separador import config
 from separador.cancellation import CancelToken
-from separador.errors import InvalidDataError, ProcessingCancelled, SeparadorError
-from separador.formatting import format_bytes
+from separador.errors import GlossaryError, InvalidDataError, ProcessingCancelled, SeparadorError
+from separador.formatting import format_bytes, format_corrections
+from separador.glossaries.csv_file import read_csv, write_csv
+from separador.glossaries.store import GlossaryStore, filename_for
 from separador.hardware import choose_device, detect_hardware, natural_translation_problem
 from separador.logging_setup import configure_logging
 from separador.model_manager import (
@@ -45,6 +47,7 @@ from separador.models import (
     AiModel,
     Device,
     DownloadProgress,
+    Glossary,
     HardwareInfo,
     JobConfig,
     JobResult,
@@ -92,6 +95,8 @@ pipeline_factory: Callable[[], PipelineRunner] = Pipeline
 model_manager_factory: Callable[[], ModelManager] = ModelManager
 # E para a tradução de um .srt (`separador traduzir`).
 subtitle_translator_factory: Callable[[], SubtitleTranslationRunner] = SubtitleTranslator
+# E para os glossários (`separador glossarios` e --glossario).
+glossary_store_factory: Callable[[], GlossaryStore] = GlossaryStore
 
 
 class PrecisionOption(StrEnum):
@@ -126,6 +131,10 @@ _NATURAL_HELP = (
     "Usar o modelo de tradução maior: texto mais natural, mais lento; exige GPU com "
     f"{config.TRANSLATION_MIN_VRAM_GB[TranslationQuality.NATURAL]:.0f} GB de VRAM ou mais."
 )
+_GLOSSARY_HELP = (
+    "Nomes e termos do jogo: um glossário de `separador glossarios` ou um arquivo .csv."
+)
+_CSV_SUFFIX = ".csv"
 
 
 def parse_language(value: str) -> str:
@@ -152,6 +161,8 @@ app = typer.Typer(
 
 models_app = typer.Typer(help="Lista os modelos de IA baixados ou baixa os que faltam.")
 app.add_typer(models_app, name="modelos")
+glossaries_app = typer.Typer(help="Lista, importa e exporta os glossários de nomes e termos.")
+app.add_typer(glossaries_app, name="glossarios")
 
 
 class ForcedExitRequestError(Exception):
@@ -172,6 +183,7 @@ class JobOptions:
     outputs: OutputSelection
     rules: SubtitleRules
     keep_work_files: bool
+    glossary: Glossary | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +260,10 @@ def process(
         ),
     ] = None,
     natural: Annotated[bool, typer.Option("--traducao-natural", help=_NATURAL_HELP)] = False,
+    glossary: Annotated[
+        str | None,
+        typer.Option("--glossario", metavar="NOME|CSV", help=_GLOSSARY_HELP),
+    ] = None,
     precision: Annotated[
         PrecisionOption,
         typer.Option("--precisao", case_sensitive=False, help="Precisão da transcrição."),
@@ -294,14 +310,16 @@ def process(
         raise typer.BadParameter("--traduzir não combina com --sem-legenda.")
     if natural and target_language is None:
         raise typer.BadParameter("--traducao-natural precisa de --traduzir.")
-    options = JobOptions(
-        output_dir, track, language, target_language, quality_for(natural), precision, device,
-        outputs, rules, keep_work_files,
-    )  # fmt: skip
+    if glossary is not None and no_subtitles:
+        raise typer.BadParameter("--glossario não combina com --sem-legenda.")
     console = Console()
     log_path = setup_logging(console, details)
-    jobs = [build_job(video, options) for video in videos]
     try:
+        options = JobOptions(
+            output_dir, track, language, target_language, quality_for(natural), precision, device,
+            outputs, rules, keep_work_files, find_glossary(glossary),
+        )  # fmt: skip
+        jobs = [build_job(video, options) for video in videos]
         pipeline = pipeline_factory()
         outcomes = process_videos(pipeline, jobs, console, details, log_path)
     except SeparadorError as error:
@@ -341,6 +359,10 @@ def translate(
         ),
     ] = None,
     natural: Annotated[bool, typer.Option("--traducao-natural", help=_NATURAL_HELP)] = False,
+    glossary: Annotated[
+        str | None,
+        typer.Option("--glossario", metavar="NOME|CSV", help=_GLOSSARY_HELP),
+    ] = None,
     device: Annotated[
         DeviceOption,
         typer.Option("--dispositivo", case_sensitive=False, help="Onde rodar o modelo."),
@@ -365,16 +387,17 @@ def translate(
     """Traduz uma legenda .srt que já existe, como uma corrigida à mão."""
     console = Console()
     log_path = setup_logging(console, details)
-    job = SubtitleTranslationJob(
-        input_path=subtitle.expanduser().resolve(),
-        target_language=target_language,
-        source_language=source_language,
-        quality=quality_for(natural),
-        device=Device[device.name],
-        subtitle_rules=SubtitleRules(max_chars_per_line=max_chars, max_lines=max_lines),
-    )
     cancel = CancelToken()
     try:
+        job = SubtitleTranslationJob(
+            input_path=subtitle.expanduser().resolve(),
+            target_language=target_language,
+            source_language=source_language,
+            quality=quality_for(natural),
+            device=Device[device.name],
+            subtitle_rules=SubtitleRules(max_chars_per_line=max_chars, max_lines=max_lines),
+            glossary=find_glossary(glossary),
+        )
         result = run_subtitle_translation(subtitle_translator_factory(), job, cancel, console)
     except ForcedExitRequestError:
         raise typer.Exit(config.EXIT_CANCELLED) from None
@@ -469,6 +492,85 @@ def download_models(
     show_models(console, manager.overview())
 
 
+@glossaries_app.callback(invoke_without_command=True)
+def glossaries(context: typer.Context) -> None:
+    """Mostra os glossários que existem e onde eles ficam."""
+    if context.invoked_subcommand is not None:
+        return
+    console = Console()
+    setup_logging(console, details=False)
+    show_glossaries(console, glossary_store_factory())
+
+
+@glossaries_app.command("importar")
+def import_glossary(
+    file: Annotated[
+        Path,
+        typer.Argument(metavar="ARQUIVO.csv", help="Colunas: termo, variações e tradução."),
+    ],
+    name: Annotated[
+        str | None,
+        typer.Option("--nome", metavar="NOME", help="Nome do glossário (padrão: o do arquivo)."),
+    ] = None,
+    replace: Annotated[
+        bool, typer.Option("--substituir", help="Trocar o glossário que já tiver este nome.")
+    ] = False,
+) -> None:
+    """Cria um glossário a partir de um arquivo CSV."""
+    console = Console()
+    log_path = setup_logging(console, details=False)
+    try:
+        store = glossary_store_factory()
+        glossary = read_csv(file.expanduser(), name)
+        if not replace and store.find(glossary.name) is not None:
+            raise GlossaryError(
+                f"Já existe um glossário chamado “{glossary.name}”. Use --substituir para "
+                "trocar os termos dele ou --nome para dar outro nome."
+            )
+        store.save(glossary)
+    except SeparadorError as error:
+        show_error(console, error, False, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    console.print(Text(f"Glossário “{glossary.name}” salvo com {len(glossary.entries)} termo(s)."))
+
+
+@glossaries_app.command("exportar")
+def export_glossary(
+    name: Annotated[str, typer.Argument(metavar="NOME", help="Nome do glossário.")],
+    file: Annotated[
+        Path | None,
+        typer.Argument(
+            metavar="ARQUIVO.csv", help="Onde gravar (padrão: <nome>.csv na pasta atual)."
+        ),
+    ] = None,
+    replace: Annotated[
+        bool, typer.Option("--substituir", help="Gravar por cima, se o arquivo já existir.")
+    ] = False,
+) -> None:
+    """Grava um glossário em CSV, para abrir no Excel ou mandar para alguém."""
+    console = Console()
+    log_path = setup_logging(console, details=False)
+    try:
+        glossary = glossary_store_factory().get(name)
+        path = (file or Path(filename_for(glossary.name) + _CSV_SUFFIX)).expanduser().resolve()
+        if path.exists() and not replace:
+            raise GlossaryError(f"“{path}” já existe. Use --substituir para gravar por cima.")
+        write_csv(glossary, path)
+    except SeparadorError as error:
+        show_error(console, error, False, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    console.print(Text(f"Glossário “{glossary.name}” gravado em {path}."))
+
+
+def find_glossary(value: str | None) -> Glossary | None:
+    """O glossário de --glossario: pelo nome ou, se terminar em .csv, lido do arquivo."""
+    if value is None:
+        return None
+    if value.strip().lower().endswith(_CSV_SUFFIX):
+        return read_csv(Path(value.strip()).expanduser())
+    return glossary_store_factory().get(value)
+
+
 # --- Processamento ---------------------------------------------------------------------
 
 
@@ -493,6 +595,7 @@ def build_job(video: Path, options: JobOptions) -> JobConfig:
         outputs=options.outputs,
         subtitle_rules=options.rules,
         keep_work_files=options.keep_work_files,
+        glossary=options.glossary,
     )
 
 
@@ -675,6 +778,8 @@ def show_result(console: Console, result: JobResult) -> None:
     grid.add_row("Pasta de saída", str(result.output_folder))
     grid.add_row("Arquivos", ", ".join(path.name for path in result.files))
     grid.add_row("Idioma detectado", result.detected_language or "—")
+    if result.names_corrected is not None:
+        grid.add_row("Glossário", format_corrections(result.names_corrected))
     grid.add_row("Dispositivo", DEVICE_LABELS.get(result.device_used, str(result.device_used)))
     grid.add_row("Tempo total", format_seconds(result.elapsed_seconds))
     console.print(grid)
@@ -795,6 +900,24 @@ def show_models(console: Console, overview: ModelsOverview) -> None:
     console.print(table)
     console.print(f"Espaço em disco ocupado: {format_bytes(overview.disk_bytes)}")
     console.print(Text(f"Pasta: {overview.folder}"))
+
+
+def show_glossaries(console: Console, store: GlossaryStore) -> None:
+    """Nome e quantidade de termos de cada glossário, e a pasta."""
+    found = store.load_all()
+    if found:
+        table = Table(title="Glossários")
+        table.add_column("Nome")
+        table.add_column("Termos", justify="right")
+        for glossary in found:
+            table.add_row(Text(glossary.name), str(len(glossary.entries)))
+        console.print(table)
+    else:
+        console.print(
+            "Nenhum glossário. Crie um na janela do aplicativo ou com: "
+            "separador glossarios importar ARQUIVO.csv"
+        )
+    console.print(Text(f"Pasta: {store.folder}"))
 
 
 def format_seconds(seconds: float) -> str:

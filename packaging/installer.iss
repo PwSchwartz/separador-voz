@@ -261,7 +261,7 @@ begin
   end;
 end;
 
-{ --- Dados do usuário (modelos, preferências e logs) ---------------------------------- }
+{ --- Dados do usuário (modelos, glossários, preferências e logs) ---------------------------------- }
 
 function UserDataDir: String;
 begin
@@ -307,7 +307,7 @@ begin
   Dir := UserDataDir;
   if not DirExists(Dir) then
     Exit;
-  Question := 'Remover também os modelos baixados, as preferências e os logs?' + #13#10#13#10 +
+  Question := 'Remover também os modelos baixados, os glossários, as preferências e os logs?' + #13#10#13#10 +
     'Ocupam cerca de ' + FormatSize(FolderSize(Dir)) + ' em:' + #13#10 + Dir + #13#10#13#10 +
     'Se você for instalar de novo, mantê-los evita baixar os modelos outra vez.';
   if MsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then

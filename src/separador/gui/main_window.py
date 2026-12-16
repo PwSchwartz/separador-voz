@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from separador import config
 from separador.errors import PreferencesError, SeparadorError
+from separador.formatting import format_corrections
+from separador.glossaries.store import GlossaryStore
 from separador.gui.controller import (
     DISPLAYED_STEPS,
     Controller,
@@ -39,6 +41,7 @@ from separador.gui.translate_dialog import TranslateOptions
 from separador.gui.widgets import (
     Card,
     DropArea,
+    GlossaryCombo,
     NaturalTranslationChoice,
     SegmentedChoice,
     StepList,
@@ -119,6 +122,7 @@ class MainWindow(QMainWindow):
         persist: bool = True,
         models: ModelManager | None = None,
         subtitle_translator: SubtitleTranslationRunner | None = None,
+        glossaries: GlossaryStore | None = None,
     ) -> None:
         """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
@@ -127,6 +131,7 @@ class MainWindow(QMainWindow):
         self._log_path = log_path
         self._models = models or ModelManager()
         self._subtitle_translator = subtitle_translator or SubtitleTranslator()
+        self._glossaries = glossaries or GlossaryStore()
         self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
@@ -257,6 +262,13 @@ class MainWindow(QMainWindow):
         translate_box.setSpacing(4)
         translate_box.addWidget(self.translate_combo)
         translate_box.addWidget(self.natural)
+        self.glossary_combo = GlossaryCombo()
+        self.glossary_combo.setToolTip("Nomes e termos do jogo, para a fala e para a tradução")
+        self.edit_glossaries_button = QPushButton("Editar glossários…")
+        glossary_row = QHBoxLayout()
+        glossary_row.setSpacing(8)
+        glossary_row.addWidget(self.glossary_combo, 1)
+        glossary_row.addWidget(self.edit_glossaries_button)
         self.precision = SegmentedChoice(PRECISION_OPTIONS)
         self.precision.set_value(Precision.BALANCED)
         precision_box = QVBoxLayout()
@@ -272,6 +284,7 @@ class MainWindow(QMainWindow):
         self.max_lines.setValue(ScreenState().max_lines)
         form.addRow("Idioma da fala", self.language_combo)
         form.addRow("Traduzir legenda para", translate_box)
+        form.addRow("Glossário", glossary_row)
         form.addRow("Precisão da transcrição", precision_box)
         form.addRow("Máx. de caracteres por linha", self.max_chars)
         form.addRow("Linhas por bloco", self.max_lines)
@@ -371,6 +384,8 @@ class MainWindow(QMainWindow):
         self.result_grid.addRow("Pasta", self.result_folder)
         self.result_grid.addRow("Arquivos", self.result_files)
         self.result_grid.addRow("Idioma", self.result_language)
+        self.result_names = QLabel()
+        self.result_grid.addRow("Glossário", self.result_names)
         self.result_grid.addRow("Dispositivo", self.result_device)
         self.result_grid.addRow("Tempo", self.result_time)
         self.warnings_label = QLabel()
@@ -387,6 +402,7 @@ class MainWindow(QMainWindow):
         self.choose_button.clicked.connect(self._choose_video)
         self.drop_area.file_dropped.connect(self.set_video)
         self.change_dir_button.clicked.connect(self._choose_output_dir)
+        self.edit_glossaries_button.clicked.connect(self._edit_glossaries)
         self.video_folder_radio.clicked.connect(self._use_video_folder)
         self.fixed_folder_radio.clicked.connect(self._use_fixed_folder)
         self.restore_defaults_action.triggered.connect(self._restore_defaults)
@@ -422,6 +438,7 @@ class MainWindow(QMainWindow):
         self.language_combo.currentIndexChanged.connect(self.schedule_save)
         self.translate_combo.currentIndexChanged.connect(self.schedule_save)
         self.natural.changed.connect(self.schedule_save)
+        self.glossary_combo.currentIndexChanged.connect(self.schedule_save)
         self.precision.changed.connect(self.schedule_save)
         self.max_chars.valueChanged.connect(self.schedule_save)
         self.max_lines.valueChanged.connect(self.schedule_save)
@@ -439,6 +456,7 @@ class MainWindow(QMainWindow):
             language=self.language_combo.currentData(),
             target_language=self.translate_combo.currentData(),
             translation_quality=self.natural.quality(),
+            glossary=self.glossary_combo.glossary(),
             precision=precision,
             max_chars=self.max_chars.value(),
             max_lines=self.max_lines.value(),
@@ -502,9 +520,10 @@ class MainWindow(QMainWindow):
             self.device_reason.setText(f"{DEVICE_LABELS[decision.device]}: {decision.reason}")
 
     def _refresh_translation(self) -> None:
-        """A tradução precisa da legenda; a natural, também de GPU com VRAM suficiente."""
+        """Tradução e glossário precisam da legenda; a natural, também de GPU com VRAM."""
         enabled = self.subtitles_check.isChecked() and not self._controller.busy
         self.translate_combo.setEnabled(enabled)
+        self.glossary_combo.setEnabled(enabled)
         checking = self._controller.hardware is None
         problem = self._controller.natural_translation_problem(self.selected_device())
         self.natural.set_availability(enabled, CHECKING_GPU if checking else problem, checking)
@@ -665,6 +684,9 @@ class MainWindow(QMainWindow):
         self.result_folder.setText(wrappable_path(result.output_folder))
         self.result_files.setText(", ".join(path.name for path in result.files))
         self.result_language.setText(result.detected_language or "—")
+        corrected = result.names_corrected
+        self.result_names.setText("" if corrected is None else format_corrections(corrected))
+        self.result_grid.setRowVisible(self.result_names, corrected is not None)
         self.result_device.setText(DEVICE_LABELS.get(result.device_used, str(result.device_used)))
         self.result_time.setText(format_seconds(result.elapsed_seconds))
         warnings = "\n".join(f"Aviso: {warning}" for warning in result.warnings)
@@ -689,6 +711,7 @@ class MainWindow(QMainWindow):
             self.language_combo.setCurrentIndex(0 if prefs.source_language is None else language)
             target = self.translate_combo.findData(prefs.target_language)
             self.translate_combo.setCurrentIndex(0 if prefs.target_language is None else target)
+            self._load_glossaries(prefs.glossary)
             self.natural.set_wanted(prefs.translation_quality is TranslationQuality.NATURAL)
             self.voice_check.setChecked(prefs.outputs.voice)
             self.background_check.setChecked(prefs.outputs.background)
@@ -715,12 +738,14 @@ class MainWindow(QMainWindow):
     def current_preferences(self) -> UserPreferences:
         """Preferências com o que está na tela agora (vídeo e faixa ficam de fora)."""
         state = self.current_state()
+        glossary = state.glossary
         return UserPreferences(
             precision=state.precision,
             device=state.device,
             source_language=state.language,
             target_language=state.target_language,
             translation_quality=self.natural.wanted_quality(),
+            glossary=glossary.name if glossary is not None else None,
             outputs=self._outputs,
             max_chars_per_line=state.max_chars,
             max_lines=state.max_lines,
@@ -762,6 +787,16 @@ class MainWindow(QMainWindow):
     def _show_models(self) -> None:
         self._dialogs.show_models(self, self._models, self._log_path)
 
+    def _load_glossaries(self, selected: str | None) -> None:
+        self.glossary_combo.set_glossaries(self._glossaries.load_all(), selected)
+
+    def _edit_glossaries(self) -> None:
+        glossary = self.glossary_combo.glossary()
+        active = glossary.name if glossary is not None else None
+        self._load_glossaries(
+            self._dialogs.edit_glossaries(self, self._glossaries, active, self._log_path)
+        )
+
     def _show_translate(self) -> None:
         state = self.current_state()
         options = TranslateOptions(
@@ -771,6 +806,8 @@ class MainWindow(QMainWindow):
             device=state.device,
             rules=SubtitleRules(max_chars_per_line=state.max_chars, max_lines=state.max_lines),
             start_dir=existing_dir(self._last_open_dir),
+            glossaries=tuple(self._glossaries.load_all()),
+            glossary=state.glossary.name if state.glossary is not None else None,
         )
         self._dialogs.show_translate(self, self._subtitle_translator, options, self._log_path)
 

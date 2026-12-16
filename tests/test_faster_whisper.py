@@ -1,6 +1,7 @@
 """Testes unitários do motor faster-whisper com um modelo falso (sem baixar nada)."""
 
 import dataclasses
+import logging
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -159,7 +160,66 @@ def test_transcribe_options_follow_config() -> None:
         "condition_on_previous_text": False,
         "vad_filter": True,
         "vad_parameters": {"min_silence_duration_ms": config.WHISPER_VAD_MIN_SILENCE_MS},
+        "hotwords": None,
     }
+
+
+def test_hotwords_go_inside_a_sentence() -> None:
+    options = fw.transcribe_options("en", ["Geralt", "Yennefer of Vengerberg"])
+    assert options["hotwords"] == "Hello, Geralt, Yennefer of Vengerberg! Are you ready? Yes."
+
+
+def test_too_many_hotwords_are_left_out(caplog: pytest.LogCaptureFixture) -> None:
+    names = [f"Nome{number}" for number in range(config.WHISPER_MAX_HOTWORDS + 5)]
+    with caplog.at_level(logging.INFO):
+        prompt = fw.hotwords_prompt(names)
+    assert prompt is not None
+    assert names[config.WHISPER_MAX_HOTWORDS - 1] in prompt
+    assert names[config.WHISPER_MAX_HOTWORDS] not in prompt
+    assert "só os 40 primeiros de 45 termos" in caplog.text
+
+
+def two_pass_segments(text: str) -> list[FakeSegment]:
+    words = [FakeWord(f" {word}", index, index + 1.0) for index, word in enumerate(text.split())]
+    return [FakeSegment(f" {text}", 0.0, float(len(words)), words)]
+
+
+class NameModel(FakeModel):
+    """Responde outro texto quando recebe os nomes."""
+
+    def transcribe(
+        self, audio: str, **options: Any
+    ) -> tuple[Iterable[WhisperSegmentLike], FakeInfo]:
+        without_names = options["hotwords"] is None
+        text = "Look at Gerald, the old man." if without_names else "Look at Geralt, the old guy!"
+        self.segments = two_pass_segments(text)
+        return super().transcribe(audio, **options)
+
+
+def test_with_hotwords_only_the_names_come_from_the_second_pass() -> None:
+    model = NameModel([])
+    progress: list[float] = []
+    transcript = transcriber_with(model).transcribe(
+        AUDIO, None, Precision.FAST, Device.CPU, progress.append, CancelToken(), ["Geralt"]
+    )
+    assert [segment.text for segment in transcript.segments] == ["Look at Geralt, the old man."]
+    assert [call["hotwords"] for call in model.calls] == [None, fw.hotwords_prompt(["Geralt"])]
+    assert [call["language"] for call in model.calls] == [None, "en"]  # detectado uma vez só
+    assert progress == sorted(progress)
+    assert (progress[0], progress[-1]) == (0.0, 1.0)
+
+
+def test_hotwords_are_kept_when_the_gpu_fails() -> None:
+    gpu = FakeModel([], error=RuntimeError("CUDA failed"))
+    cpu = NameModel([])
+    engine = FasterWhisperTranscriber(
+        model_factory=FakeFactory({Device.CUDA: gpu, Device.CPU: cpu})
+    )
+    transcript = engine.transcribe(
+        AUDIO, None, Precision.FAST, Device.CUDA, ignore_progress, CancelToken(), ["Geralt"]
+    )
+    assert "Geralt" in transcript.segments[0].text
+    assert engine.last_fallback_reason
 
 
 @pytest.mark.parametrize(

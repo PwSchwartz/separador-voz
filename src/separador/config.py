@@ -17,7 +17,7 @@ from separador.models import (
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "3.0.0"
+APP_VERSION: Final[str] = "3.1.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -262,7 +262,8 @@ GUI_MAX_LINES_RANGE: Final[tuple[int, int]] = (1, 3)
 
 # Preferências da interface gráfica (a CLI não usa: depende só das opções da linha de comando)
 PREFERENCES_FILENAME: Final[str] = "preferencias.json"  # em app_data_dir()
-PREFERENCES_BACKUP_SUFFIX: Final[str] = ".bak"  # arquivo corrompido vira preferencias.json.bak
+# Arquivo de dados corrompido (preferências ou glossário) vira, por exemplo, preferencias.json.bak
+CORRUPTED_BACKUP_SUFFIX: Final[str] = ".bak"
 PREFERENCES_ENCODING: Final[str] = "utf-8"
 # Leitura aceita BOM (o arquivo pode ter sido editado no Bloco de Notas).
 PREFERENCES_READ_ENCODING: Final[str] = "utf-8-sig"
@@ -412,6 +413,18 @@ WHISPER_VAD_MIN_SILENCE_MS: Final[int] = 500
 # Threads na CPU: metade dos núcleos lógicos (~ núcleos físicos); mais não acelera.
 WHISPER_CPU_THREADS: Final[int] = max(1, (os.cpu_count() or 2) // 2)
 
+# Nomes do glossário, repetidos ao Whisper em cada janela da segunda transcrição. Dentro de uma
+# frase porque ele imita o estilo do que lê: com uma lista solta, acerta menos nomes. A frase em
+# inglês não afeta os outros idiomas, porque dessa transcrição só se aproveitam os nomes.
+WHISPER_HOTWORDS_FORMAT: Final[str] = "Hello, {}! Are you ready? Yes."
+# Os nomes ocupam o espaço que o Whisper tem para o texto da janela (medido até 40 termos).
+WHISPER_MAX_HOTWORDS: Final[int] = 40
+# Da transcrição feita com os nomes só se aproveitam os trechos em que há um deles, no mesmo
+# momento da outra (com esta folga), curtos e sem perder mais da metade das letras.
+WHISPER_NAME_REGION_MAX_SECONDS: Final[float] = 4.0
+WHISPER_NAME_TIME_TOLERANCE_SECONDS: Final[float] = 1.0
+WHISPER_NAME_MIN_LENGTH: Final[float] = 0.5
+
 # Filtro de alucinações (valores de referência do próprio Whisper).
 # Segmento provavelmente sem fala: no_speech_prob acima E avg_logprob abaixo.
 HALLUCINATION_NO_SPEECH_PROB: Final[float] = 0.6
@@ -516,6 +529,34 @@ SUBTITLE_SMALL_KANA: Final[frozenset[str]] = frozenset(
 )
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
+
+# Glossário de nomes e termos: um JSON para cada um, em app_data_dir()/GLOSSARIES_DIRNAME
+GLOSSARIES_DIRNAME: Final[str] = "glossarios"
+GLOSSARY_SCHEMA_VERSION: Final[int] = 1
+GLOSSARY_NAME_MAX_CHARS: Final[int] = 60
+GLOSSARY_CSV_HEADER: Final[tuple[str, str, str]] = ("termo", "variacoes", "traducao")
+# Primeira célula (em minúsculas) que indica uma linha de títulos, e não um termo.
+GLOSSARY_CSV_HEADER_NAMES: Final[frozenset[str]] = frozenset(
+    {"termo", "termos", "termo correto", "term", "nome"}
+)
+# Glossário: correção por semelhança de escrita. Valores conservadores: é melhor deixar um
+# nome errado (dá para cadastrar a variação) do que trocar uma palavra certa.
+# Semelhança = 1 - diferenças ÷ letras da palavra maior. "Gerald" e "Geralt": 0,83.
+GLOSSARY_MIN_SIMILARITY: Final[float] = 0.8
+GLOSSARY_MAX_EDITS: Final[int] = 2  # letras trocadas, a mais, a menos ou invertidas
+# Idiomas em que só valem as variações cadastradas: sem espaços entre as palavras, nomes curtos
+# demais (coreano) ou, no alemão, maiúscula em todo substantivo ("Gewalt" viraria "Geralt").
+GLOSSARY_LANGUAGES_WITHOUT_SIMILARITY: Final[frozenset[str]] = frozenset({"ja", "zh", "ko", "de"})
+# Palavras menores só são corrigidas pelas variações cadastradas: "Thom" e "Them", por exemplo.
+GLOSSARY_SIMILAR_MIN_CHARS: Final[int] = 5
+# Letras que costumam ter o mesmo som no começo de um nome ("Celia" e "Selia"). Fora delas, a
+# primeira letra tem de ser igual.
+GLOSSARY_SAME_SOUND_INITIALS: Final[tuple[str, ...]] = ("ckq", "cs", "gj", "vwb", "iy")
+# Diferença só nestas letras, no fim da palavra, é flexão, e não erro: "Maria" e "Mario".
+GLOSSARY_INFLECTION_LETTERS: Final[str] = "aeiouаеёийоуыьэюя"
+# Declinação do russo: quantas letras podem sobrar depois do termo, e em termos de que tamanho.
+CYRILLIC_ENDING_MAX_CHARS: Final[int] = 3
+CYRILLIC_INFLECTED_MIN_CHARS: Final[int] = 4
 
 # Tradução: junção dos blocos em frases
 # Silêncio (segundos) entre dois blocos que separa frases mesmo sem pontuação final.

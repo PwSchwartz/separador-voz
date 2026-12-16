@@ -20,9 +20,15 @@ from PySide6.QtWidgets import (
 from separador import config
 from separador.errors import SeparadorError
 from separador.gui.translate_controller import TranslateController
-from separador.gui.widgets import NaturalTranslationChoice, secondary_label, wrappable_path
+from separador.gui.widgets import (
+    GlossaryCombo,
+    NaturalTranslationChoice,
+    secondary_label,
+    wrappable_path,
+)
 from separador.models import (
     Device,
+    Glossary,
     ProgressEvent,
     SubtitleRules,
     SubtitleTranslationJob,
@@ -50,6 +56,8 @@ class TranslateOptions:
     device: Device = Device.AUTO
     rules: SubtitleRules = field(default_factory=SubtitleRules)
     start_dir: Path | None = None
+    glossaries: tuple[Glossary, ...] = ()
+    glossary: str | None = None  # nome do que começa escolhido
 
 
 class TranslateDialogPrompts(Protocol):
@@ -125,11 +133,14 @@ class TranslateDialog(QDialog):
             self.target_combo.setCurrentIndex(index)
         self.natural = NaturalTranslationChoice()
         self.natural.set_wanted(self._options.natural)
+        self.glossary_combo = GlossaryCombo()
+        self.glossary_combo.set_glossaries(self._options.glossaries, self._options.glossary)
         form = QFormLayout()
         form.setVerticalSpacing(12)
         form.addRow("Idioma da legenda", self.source_combo)
         form.addRow("Traduzir para", self.target_combo)
         form.addRow(self.natural)
+        form.addRow("Glossário", self.glossary_combo)
         return form
 
     def _build_buttons(self) -> QHBoxLayout:
@@ -189,6 +200,7 @@ class TranslateDialog(QDialog):
             quality=self.natural.quality(),
             device=self._options.device,
             subtitle_rules=self._options.rules,
+            glossary=self.glossary_combo.glossary(),
         )
 
     def _cancel(self) -> None:
@@ -227,7 +239,9 @@ class TranslateDialog(QDialog):
 
     def _refresh(self) -> None:
         busy = self.controller.busy
-        for widget in (self.choose_button, self.source_combo, self.target_combo):
+        for widget in (
+            self.choose_button, self.source_combo, self.target_combo, self.glossary_combo
+        ):  # fmt: skip
             widget.setEnabled(not busy)
         self.natural.set_availability(not busy, self._options.natural_problem)
         self.translate_button.setEnabled(not busy and self._file is not None)

@@ -3,6 +3,7 @@
 import logging
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,15 @@ from typer.testing import CliRunner, Result
 from separador import cli, config
 from separador.cancellation import CancelToken
 from separador.errors import InvalidInputError, ProcessingCancelled, SeparadorError
+from separador.glossaries.csv_file import read_csv
+from separador.glossaries.store import GlossaryStore
 from separador.model_manager import ModelManager
 from separador.models import (
     AudioTrack,
     Device,
     DeviceDecision,
+    Glossary,
+    GlossaryEntry,
     GpuInfo,
     HardwareInfo,
     JobConfig,
@@ -50,6 +55,7 @@ class FakePipeline:
         self.jobs: list[JobConfig] = []
         self.after_cancel: SeparadorError = ProcessingCancelled("Cancelado.")
         self.started = threading.Event()
+        self.names_corrected: int | None = None
 
     def run(self, job: JobConfig, on_progress: ProgressCallback, cancel: CancelToken) -> JobResult:
         self.jobs.append(job)
@@ -69,7 +75,7 @@ class FakePipeline:
                 cancel_wait()
             raise self.after_cancel
         on_progress(ProgressEvent(StepName.EXPORT, 1.0, 1.0, "Concluído."))
-        return make_result(job)
+        return replace(make_result(job), names_corrected=self.names_corrected)
 
 
 def cancel_wait() -> None:
@@ -745,3 +751,109 @@ def test_translate_usage_errors(
 ) -> None:
     assert invoke("traduzir", tmp_path / "a.srt", *options).exit_code == config.EXIT_USAGE
     assert translator.jobs == []
+
+
+# --- glossarios e --glossario ---------------------------------------------------------------
+
+WITCHER = Glossary("The Witcher 3", (GlossaryEntry("Geralt", ("Gerald",)), GlossaryEntry("Ciri")))
+
+
+@pytest.fixture
+def glossaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GlossaryStore:
+    """Loja de glossários numa pasta temporária, com um glossário."""
+    store = GlossaryStore(tmp_path / "glossarios")
+    store.save(WITCHER)
+    monkeypatch.setattr(cli, "glossary_store_factory", lambda: store)
+    return store
+
+
+def test_process_with_glossary(
+    tmp_path: Path, pipeline: FakePipeline, glossaries: GlossaryStore
+) -> None:
+    pipeline.names_corrected = 3
+    result = invoke("processar", tmp_path / "a.mp4", "--glossario", "the witcher 3")
+    assert result.exit_code == config.EXIT_OK, result.output
+    assert [job.glossary for job in pipeline.jobs] == [WITCHER]
+    assert "3 nomes corrigidos pelo glossário" in result.output
+
+
+def test_process_without_glossary(tmp_path: Path, pipeline: FakePipeline) -> None:
+    result = invoke("processar", tmp_path / "a.mp4")
+    assert pipeline.jobs[0].glossary is None
+    assert "Glossário" not in result.output
+
+
+def test_glossary_from_a_csv_file(
+    tmp_path: Path, translator: FakeSubtitleTranslator, glossaries: GlossaryStore
+) -> None:
+    path = tmp_path / "Amigo.CSV"
+    path.write_text("Barley;Barely\n", encoding="utf-8")
+    result = invoke("traduzir", tmp_path / "a.srt", "--para", "pt", "--glossario", path)
+    assert result.exit_code == config.EXIT_OK, result.output
+    expected = Glossary("Amigo", (GlossaryEntry("Barley", ("Barely",)),))
+    assert [job.glossary for job in translator.jobs] == [expected]
+    assert glossaries.load_all() == [WITCHER]  # o arquivo não é importado
+
+
+def test_unknown_glossary(
+    tmp_path: Path,
+    pipeline: FakePipeline,
+    translator: FakeSubtitleTranslator,
+    glossaries: GlossaryStore,
+) -> None:
+    for command in (("processar", "a.mp4"), ("traduzir", "a.srt", "--para", "en")):
+        result = invoke(*command, "--glossario", "Zelda")
+        assert result.exit_code == config.EXIT_ERROR
+        assert "Glossário “Zelda” não encontrado. Existentes: “The Witcher 3”." in result.output
+    assert pipeline.jobs == []
+    assert translator.jobs == []
+
+
+def test_glossary_needs_the_subtitles(tmp_path: Path, pipeline: FakePipeline) -> None:
+    result = invoke("processar", "a.mp4", "--glossario", "x", "--sem-legenda")
+    assert result.exit_code == config.EXIT_USAGE
+
+
+def test_glossaries_list(glossaries: GlossaryStore) -> None:
+    result = invoke("glossarios")
+    assert result.exit_code == config.EXIT_OK
+    assert "The Witcher 3" in result.output
+    assert str(glossaries.folder) in result.output
+    glossaries.delete("The Witcher 3")
+    assert "Nenhum glossário" in invoke("glossarios").output
+
+
+def test_import_glossary(tmp_path: Path, glossaries: GlossaryStore) -> None:
+    path = tmp_path / "The Witcher 3.csv"
+    path.write_text("termo;variacoes;traducao\nRoach;;Carpeado\n", encoding="utf-8")
+    refused = invoke("glossarios", "importar", path)
+    assert refused.exit_code == config.EXIT_ERROR
+    assert "--substituir" in refused.output
+    assert glossaries.load_all() == [WITCHER]
+    named = invoke("glossarios", "importar", path, "--nome", "Outro")
+    assert "Glossário “Outro” salvo com 1 termo(s)." in named.output
+    assert invoke("glossarios", "importar", path, "--substituir").exit_code == config.EXIT_OK
+    entries = (GlossaryEntry("Roach", (), "Carpeado"),)
+    assert glossaries.load_all() == [Glossary("Outro", entries), Glossary(WITCHER.name, entries)]
+
+
+def test_import_invalid_file(tmp_path: Path, glossaries: GlossaryStore) -> None:
+    result = invoke("glossarios", "importar", tmp_path / "nada.csv")
+    assert result.exit_code == config.EXIT_ERROR
+    assert "Não foi possível ler" in result.output
+
+
+def test_export_glossary(
+    tmp_path: Path, glossaries: GlossaryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = invoke("glossarios", "exportar", "the witcher 3")
+    assert result.exit_code == config.EXIT_OK, result.output
+    path = tmp_path / "The Witcher 3.csv"
+    assert read_csv(path) == WITCHER
+    path.write_text("meu arquivo", encoding="utf-8")
+    assert invoke("glossarios", "exportar", WITCHER.name).exit_code == config.EXIT_ERROR
+    assert path.read_text(encoding="utf-8") == "meu arquivo"
+    assert invoke("glossarios", "exportar", WITCHER.name, path, "--substituir").exit_code == 0
+    assert read_csv(path) == WITCHER
+    assert invoke("glossarios", "exportar", "Zelda").exit_code == config.EXIT_ERROR

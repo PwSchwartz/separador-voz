@@ -39,6 +39,31 @@ vídeo ou áudio é enviado para a internet.
 A instalação é só para o seu usuário e não pede administrador. Para atualizar, instale a
 versão nova por cima. Depois de instalar, os arquivos baixados podem ser apagados.
 
+## Glossário de nomes e termos
+
+Nomes de personagens e lugares são o que o reconhecimento de fala mais erra, e a tradução às
+vezes traduz um nome que deveria ficar igual. No cartão **Legenda**, em **Editar
+glossários…**, crie um glossário para cada jogo. Cada termo tem:
+
+- o **termo correto**, como aparece no jogo;
+- as **variações erradas** que você já viu na legenda (opcional), separadas por vírgula;
+- a **tradução** (opcional): sem ela, o termo fica igual na legenda traduzida.
+
+Com um glossário escolhido, os nomes ajudam o reconhecimento da fala; depois dela, as
+variações cadastradas e os nomes quase iguais ("Gerald" → "Geralt") são corrigidos; e a
+tradução respeita os termos. O resumo do trabalho conta quantos nomes foram corrigidos, e o
+log mostra cada um. Algumas dicas:
+
+- A fala é transcrita duas vezes, sem e com os nomes, e da segunda só se aproveitam eles: o
+  resto da legenda não muda, mas a transcrição demora cerca do dobro.
+- O reconhecimento da fala usa só os 40 primeiros termos: deixe no começo os mais falados. As
+  correções e a tradução usam todos.
+- A correção por semelhança é cautelosa: vale para nomes com inicial maiúscula e pelo menos 5
+  letras, e não existe em alemão, japonês, chinês e coreano. Se um erro escapar, cadastre a
+  variação.
+- Para montar a lista no Excel ou trocar com amigos, use **Importar CSV…** e **Exportar
+  CSV…**. As colunas são `termo`, `variacoes` e `traducao`.
+
 ## Linha de comando
 
 O instalador oferece adicionar o comando `separador` ao PATH:
@@ -46,7 +71,11 @@ O instalador oferece adicionar o comando `separador` ao PATH:
 ```
 separador processar "minha gravação.mkv"
 separador processar "minha gravação.mkv" --traduzir pt
+separador processar "minha gravação.mkv" --traduzir pt --glossario "The Witcher 3"
 separador traduzir legenda.srt --para pt
+separador glossarios
+separador glossarios importar witcher.csv --nome "The Witcher 3"
+separador glossarios exportar "The Witcher 3"
 separador hardware
 separador modelos
 separador modelos baixar --precisao maxima
@@ -62,6 +91,10 @@ Traduzir legenda existente…**. Os idiomas são português (`pt`), inglês (`en
 (`es`), japonês (`ja`), francês (`fr`), alemão (`de`), italiano (`it`), coreano (`ko`),
 chinês (`zh`) e russo (`ru`). `--traducao-natural` usa o modelo maior, mais lento e mais
 natural.
+
+`--glossario`, em `processar` e em `traduzir`, aceita o nome de um glossário ou um arquivo
+`.csv`. `separador glossarios` lista os que existem; `importar` e `exportar` só substituem algo
+que já exista com `--substituir`.
 
 ## Desenvolvimento
 

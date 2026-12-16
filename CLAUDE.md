@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 3.0.0 (passo 3.1). **Próximo passo:** 3.2. O glossário já existe no motor de tradução (parâmetro `glossary` do `Translator`) e só será ligado à interface no passo 3.3.
+**Versão atual:** 3.1.0 (passo 3.3, feito antes do 3.2). **Próximo passo:** 3.2.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -52,6 +52,10 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
   - Se só a tradução falhar, os outros arquivos são gravados e a falha vira um aviso.
   - Sem NLLB: a licença CC-BY-NC não combina com um app GPL que outros podem redistribuir.
   - Sem OPUS-MT: qualidade menor, e seria preciso converter e hospedar um modelo por par de idiomas.
+- **Glossário:** um JSON por jogo em `app_data_dir()/glossarios/` (`glossaries/store.py`). Quem lê o disco é a interface; o `JobConfig` leva o `Glossary` pronto.
+  - Com nomes no pedido, o Whisper acerta a grafia deles, mas às vezes pula várias frases. Por isso o motor transcreve duas vezes e da segunda só aproveita os nomes (`engines/transcribers/name_merge.py`); um nome nunca é acrescentado, só substitui. Não trocar por uma passada só.
+  - `hotwords` dentro de uma frase acertam mais que uma lista solta; o `initial_prompt` só vale para os primeiros 30 s. Máximo de 40 termos.
+  - A correção por semelhança (`glossaries/correction.py`) prefere deixar um erro a trocar uma palavra certa. Não vale em alemão (todo substantivo tem maiúscula), japonês, chinês e coreano; ali só contam as variações cadastradas.
 - **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
 - **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano mantém os espaços e as regras gerais, com máximo de 16 caracteres por linha. Ver `subtitles/unspaced.py`.
 

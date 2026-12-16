@@ -5,8 +5,8 @@ Fluxo de um trabalho (Pipeline.run):
 2. só se faltar algum modelo de IA no disco: download dele, antes de criar qualquer pasta;
 3. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
 4. escolha do dispositivo (uma vez), avisada no progresso;
-5. extrair → separar → (se a legenda foi marcada) transcrever → montar → (se pedido)
-   traduzir → exportar;
+5. extrair → separar → (se a legenda foi marcada) transcrever → (com glossário) corrigir os
+   nomes → montar → (se pedido) traduzir → exportar;
 6. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
 """
 
@@ -29,7 +29,8 @@ from separador.errors import (
     SeparadorError,
     TranslationError,
 )
-from separador.formatting import MB_PER_GB
+from separador.formatting import MB_PER_GB, format_corrections
+from separador.glossaries.translation import translator_terms
 from separador.hardware import (
     choose_device,
     choose_translation_device,
@@ -47,6 +48,7 @@ from separador.models import (
     DownloadProgress,
     ExportedFiles,
     FractionCallback,
+    Glossary,
     GlossaryTerm,
     JobConfig,
     JobResult,
@@ -63,6 +65,7 @@ from separador.models import (
     TranslationQuality,
 )
 from separador.steps.build_subtitles import run_build_subtitles
+from separador.steps.correct_names import run_correct_names
 from separador.steps.download_models import download_message, run_download_models
 from separador.steps.export import run_export
 from separador.steps.extract_audio import run_extract_audio, validate_input
@@ -116,9 +119,19 @@ SeparateStep = Callable[
     [Separator, Path, Path, Device, FractionCallback, CancelToken], SeparationResult
 ]
 TranscribeStep = Callable[
-    [Transcriber, Path, str | None, Precision, Device, FractionCallback, CancelToken],
+    [
+        Transcriber,
+        Path,
+        str | None,
+        Precision,
+        Device,
+        FractionCallback,
+        CancelToken,
+        Sequence[str],
+    ],
     Transcript,
 ]
+CorrectNamesStep = Callable[[Transcript, Glossary], Transcript]
 BuildStep = Callable[[Transcript, SubtitleRules], list[Cue]]
 TranslationDeviceChooser = Callable[[Device, TranslationQuality], DeviceDecision]
 NaturalTranslationCheck = Callable[[Device], str | None]
@@ -178,6 +191,7 @@ class StepFunctions:
     extract_audio: ExtractStep = run_extract_audio
     separate: SeparateStep = run_separation
     transcribe: TranscribeStep = run_transcription
+    correct_names: CorrectNamesStep = run_correct_names
     build_subtitles: BuildStep = run_build_subtitles
     translate: TranslateStep = run_translation
     export: ExportStep = run_export
@@ -470,6 +484,7 @@ class _JobRun:
         self._seconds: dict[StepName, float] = {}
         self._warnings: list[str] = list(warnings)
         self._devices: list[Device] = []
+        self._names_corrected: int | None = None
 
     def download_models(self, store: ModelStore) -> None:
         """Baixa os modelos que faltam; sem nenhum, a etapa nem aparece."""
@@ -524,6 +539,7 @@ class _JobRun:
             device_used=self._device_used(device),
             warnings=tuple(self._warnings),
             step_seconds=dict(self._seconds),
+            names_corrected=self._names_corrected,
         )
         log_summary(result)
         return result
@@ -563,13 +579,22 @@ class _JobRun:
                     device,
                     progress,
                     self._cancel,
+                    job.glossary.terms if job.glossary is not None else (),
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
             )
         finally:
             _release_if_configured(engine)
         self._collect(StepName.TRANSCRIBE, engine, device)
-        return transcript
+        return self._with_correct_names(transcript)
+
+    def _with_correct_names(self, transcript: Transcript) -> Transcript:
+        """A transcrição corrigida pelo glossário (é rápido: não aparece no progresso)."""
+        if self._job.glossary is None:
+            return transcript
+        result = self._steps.correct_names(transcript, self._job.glossary)
+        self._names_corrected = len(result.corrections)
+        return result
 
     def _translate(self, cues: Sequence[Cue], source: str, target: str) -> Sequence[Cue] | None:
         """Legenda traduzida, ou None se a fala já está no idioma pedido ou a tradução falhou.
@@ -596,7 +621,7 @@ class _JobRun:
                     job.subtitle_rules,
                     progress,
                     self._cancel,
-                    (),
+                    translator_terms(job.glossary),
                 ),
                 fell_back=lambda: engine.last_fallback_reason is not None,
             )
@@ -657,5 +682,7 @@ def log_summary(result: JobResult) -> None:
         result.device_used,
         timings,
     )
+    if result.names_corrected is not None:
+        logger.info("Nomes: %s.", format_corrections(result.names_corrected))
     for warning in result.warnings:
         logger.warning("Aviso do trabalho: %s", warning, extra=_REPORTED)

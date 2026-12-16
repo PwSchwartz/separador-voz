@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -21,10 +22,14 @@ from PySide6.QtWidgets import (
 
 from separador import config
 from separador.errors import SeparadorError
+from separador.glossaries.store import GlossaryStore
+from separador.gui.glossaries_dialog import GlossariesDialog
 from separador.gui.models_dialog import ModelsDialog
 from separador.gui.translate_dialog import TranslateDialog, TranslateOptions
 from separador.model_manager import ModelManager
 from separador.translation_job import SubtitleTranslationRunner
+
+CSV_FILTER = "Planilha CSV (*.csv)"
 
 
 def video_file_filter() -> str:
@@ -220,6 +225,44 @@ class Dialogs:
         box.setDefaultButton(keep)
         box.exec()
         return box.clickedButton() is delete
+
+    def edit_glossaries(
+        self, parent: QWidget, store: GlossaryStore, active: str | None, log_path: Path | None
+    ) -> str | None:
+        """Abre a edição; devolve o nome do glossário que deve ficar em uso."""
+
+        def show_error(dialog: QWidget, error: SeparadorError) -> None:
+            self.show_error(dialog, error, log_path)
+
+        dialog = GlossariesDialog(store, active, self, show_error, parent)
+        dialog.exec()
+        return dialog.active
+
+    def ask_glossary_name(self, parent: QWidget, title: str, current: str) -> str | None:
+        name, accepted = QInputDialog.getText(
+            parent, title, "Nome (por exemplo, o do jogo):", text=current
+        )
+        return name if accepted else None
+
+    def confirm_delete_glossary(self, parent: QWidget, name: str) -> bool:
+        """Pergunta se deve apagar um glossário."""
+        box = QMessageBox(parent)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Apagar glossário")
+        box.setText(f"Apagar o glossário “{name}” e todos os termos dele?")
+        delete = box.addButton("Apagar", QMessageBox.ButtonRole.DestructiveRole)
+        keep = box.addButton("Manter", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep)
+        box.exec()
+        return box.clickedButton() is delete
+
+    def choose_csv(self, parent: QWidget) -> Path | None:
+        name, _ = QFileDialog.getOpenFileName(parent, "Importar glossário", "", CSV_FILTER)
+        return Path(name) if name else None
+
+    def choose_csv_to_save(self, parent: QWidget, filename: str) -> Path | None:
+        name, _ = QFileDialog.getSaveFileName(parent, "Exportar glossário", filename, CSV_FILTER)
+        return Path(name) if name else None
 
     def show_about(self, parent: QWidget, notices: Path | None) -> None:
         AboutDialog(notices, self.open_file, parent).exec()

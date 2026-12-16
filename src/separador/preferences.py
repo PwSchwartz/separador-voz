@@ -8,8 +8,6 @@ dependem de cada vídeo. A CLI não usa as preferências.
 
 import json
 import logging
-import os
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -25,6 +23,7 @@ from separador.models import (
     SubtitleRules,
     TranslationQuality,
 )
+from separador.safe_files import back_up_corrupted, write_atomically
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +51,7 @@ class UserPreferences:
     source_language: str | None = None  # None = detectar automaticamente
     target_language: str | None = None  # None = não traduzir
     translation_quality: TranslationQuality = TranslationQuality.STANDARD
+    glossary: str | None = None  # nome do glossário; None = nenhum
     outputs: OutputSelection = field(default_factory=OutputSelection)
     max_chars_per_line: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -88,17 +88,6 @@ def load_preferences(path: Path | None = None) -> UserPreferences:
         back_up_corrupted(path)
         return UserPreferences()
     return preferences_from_dict(migrate(data))
-
-
-def back_up_corrupted(path: Path) -> None:
-    """Renomeia o arquivo corrompido para .bak (substituindo um .bak anterior)."""
-    backup = path.with_name(path.name + config.PREFERENCES_BACKUP_SUFFIX)
-    try:
-        os.replace(path, backup)
-    except OSError as error:
-        logger.warning("Não foi possível guardar a cópia %s: %s", backup, error)
-    else:
-        logger.warning("Cópia do arquivo corrompido guardada em %s.", backup)
 
 
 def migrate(
@@ -163,6 +152,7 @@ def preferences_from_dict(data: Mapping[str, Any]) -> UserPreferences:
         translation_quality=reader.read(
             "translation_quality", _enum(TranslationQuality), defaults.translation_quality
         ),
+        glossary=reader.read("glossary", _optional(_text), None),
         outputs=reader.read("outputs", _outputs, defaults.outputs),
         max_chars_per_line=reader.read(
             "max_chars_per_line", _max_chars_per_line, defaults.max_chars_per_line
@@ -286,6 +276,7 @@ def preferences_to_dict(prefs: UserPreferences) -> RawPreferences:
         "source_language": prefs.source_language,
         "target_language": prefs.target_language,
         "translation_quality": prefs.translation_quality.value,
+        "glossary": prefs.glossary,
         "outputs": {
             "voice": prefs.outputs.voice,
             "background": prefs.outputs.background,
@@ -310,23 +301,8 @@ def save_preferences(prefs: UserPreferences, path: Path | None = None) -> None:
     text = json.dumps(preferences_to_dict(prefs), ensure_ascii=False, indent=2) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomically(path, text.encode(config.PREFERENCES_ENCODING))
+        write_atomically(path, text.encode(config.PREFERENCES_ENCODING))
     except OSError as error:
         raise PreferencesError(
             "Não foi possível salvar as preferências.", f"{type(error).__name__}: {error}"
         ) from error
-
-
-def _write_atomically(path: Path, data: bytes) -> None:
-    """Grava num temporário da mesma pasta e só então substitui o arquivo."""
-    handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    temp = Path(temp_name)
-    try:
-        with os.fdopen(handle, "wb") as file:
-            file.write(data)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise

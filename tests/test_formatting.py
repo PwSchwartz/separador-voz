@@ -2,7 +2,7 @@
 
 import pytest
 
-from separador.formatting import BYTES_PER_MB, format_bytes
+from separador.formatting import BYTES_PER_MB, format_bytes, format_corrections
 
 
 @pytest.mark.parametrize(
@@ -20,3 +20,15 @@ from separador.formatting import BYTES_PER_MB, format_bytes
 )
 def test_format_bytes(megabytes: float, text: str) -> None:
     assert format_bytes(round(megabytes * BYTES_PER_MB)) == text
+
+
+@pytest.mark.parametrize(
+    ("count", "text"),
+    [
+        (0, "nenhum nome corrigido pelo glossário"),
+        (1, "1 nome corrigido pelo glossário"),
+        (3, "3 nomes corrigidos pelo glossário"),
+    ],
+)
+def test_format_corrections(count: int, text: str) -> None:
+    assert format_corrections(count) == text

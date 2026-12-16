@@ -1,6 +1,6 @@
 [project]
 name = "separador"
-version = "3.0.0"
+version = "3.1.0"
 description = "Separa voz e fundo de gravações de gameplay e gera legendas .srt."
 readme = "README.md"
 license = "GPL-3.0-or-later"

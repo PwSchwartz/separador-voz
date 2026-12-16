@@ -16,6 +16,7 @@ from separador.engines.base import ModelStore, Translator
 from separador.engines.defaults import create_model_store, register_default_engines
 from separador.engines.registry import translators
 from separador.errors import InvalidInputError
+from separador.glossaries.translation import translator_terms
 from separador.model_manager import missing_models
 from separador.models import (
     AiModel,
@@ -161,7 +162,7 @@ class SubtitleTranslator:
                 job.subtitle_rules,
                 tracker.callback(step, lambda: engine.last_fallback_reason is not None),
                 cancel,
-                (),
+                translator_terms(job.glossary, variants=True),
             )
         finally:
             engine.release()

@@ -32,6 +32,8 @@ from separador.models import (
     DeviceDecision,
     ExportedFiles,
     FractionCallback,
+    Glossary,
+    GlossaryEntry,
     GlossaryTerm,
     GpuInfo,
     JobConfig,
@@ -153,9 +155,12 @@ class Steps:
         device: Device,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str],
     ) -> Transcript:
         self._enter(StepName.TRANSCRIBE)
-        return run_transcription(engine, voice, language, precision, device, on_progress, cancel)
+        return run_transcription(
+            engine, voice, language, precision, device, on_progress, cancel, hotwords
+        )
 
     def build_subtitles(self, transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
         self._enter(StepName.BUILD_SUBTITLES)
@@ -363,6 +368,41 @@ def test_only_subtitles_keeps_wavs_out_of_output(
     folder = folder_of(video)
     assert names_in(folder) == {"legenda.srt", config.WORK_DIRNAME}
     assert {"voz.wav", "fundo.wav"} <= names_in(folder / config.WORK_DIRNAME)
+
+
+# --- Glossário --------------------------------------------------------------------------
+
+GLOSSARY = Glossary(
+    "The Witcher 3",
+    (
+        GlossaryEntry("Geralt", variants=("Garret",)),
+        GlossaryEntry("save point", translation="ponto de gravação"),
+    ),
+)
+
+
+def test_glossary_reaches_the_three_steps(video: Path) -> None:
+    transcriber = FakeTranscriber(text="Hello Garret, this is Gerald.")
+    harness = Harness(transcriber=transcriber)
+    result = harness.run(
+        make_job(video, glossary=GLOSSARY, target_language="pt", source_language="en")
+    )
+    assert transcriber.hotwords == [("Geralt", "save point")]
+    assert result.names_corrected == 2
+    assert result.subtitle_path is not None
+    assert "Hello Geralt, this is Geralt." in result.subtitle_path.read_text(encoding="utf-8-sig")
+    assert harness.translator.texts == ["Hello Geralt, this is Geralt."]
+    assert harness.translator.glossaries == [
+        (GlossaryTerm("Geralt", "Geralt"), GlossaryTerm("save point", "ponto de gravação"))
+    ]
+
+
+def test_without_glossary_nothing_is_corrected(video: Path) -> None:
+    harness = Harness(transcriber=FakeTranscriber(text="Hello Garret"))
+    result = harness.run(make_job(video, target_language="es"))
+    assert harness.transcriber.hotwords == [()]
+    assert harness.translator.glossaries == [()]
+    assert result.names_corrected is None
 
 
 # --- Limpeza em erro e cancelamento ----------------------------------------------------

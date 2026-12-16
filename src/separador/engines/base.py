@@ -86,12 +86,14 @@ class Transcriber(Protocol):
         device: Device,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str] = (),
     ) -> Transcript:
         """Transcreve `audio_path` (normalmente a faixa de voz já separada).
 
         `language` é o código do idioma falado ou None para detectar
-        automaticamente; `precision` escolhe o tamanho do modelo. Devolve a
-        transcrição com o idioma (detectado ou informado), os segmentos e as
+        automaticamente; `precision` escolhe o tamanho do modelo. `hotwords` são
+        nomes e termos que podem aparecer na fala, para o modelo reconhecê-los
+        melhor. Devolve a transcrição com o idioma (detectado ou informado), os segmentos e as
         palavras com tempos em segundos.
 
         Lança TranscriptionError em caso de falha e ProcessingCancelled se o

@@ -8,7 +8,6 @@ Qualquer falha da GPU faz a tradução inteira ser refeita na CPU, com o mesmo m
 """
 
 import logging
-import re
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Protocol
@@ -22,6 +21,7 @@ from separador.engines.translators.llama_server import LlamaServer, find_llama_s
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranslationError
 from separador.hardware import detect_hardware
 from separador.models import Device, FractionCallback, GlossaryTerm, TranslationQuality
+from separador.word_match import has_term
 
 logger = logging.getLogger(__name__)
 
@@ -55,16 +55,6 @@ def build_prompt(text: str, target_language: str, glossary: Sequence[GlossaryTer
         f"Translate the following text into {target}. Note that you must ONLY output the "
         f"translated result without any additional explanation:\n\n{text}"
     )
-
-
-def has_term(text: str, term: str) -> bool:
-    """Indica se o termo está no texto, sem diferenciar maiúsculas.
-
-    Nos alfabetos com espaços, só como palavra inteira: "chest" não está em "orchestra".
-    """
-    start = r"(?<!\w)" if term[0].isascii() else ""
-    end = r"(?!\w)" if term[-1].isascii() else ""
-    return re.search(start + re.escape(term) + end, text, re.IGNORECASE) is not None
 
 
 # --- Motor ---------------------------------------------------------------------------

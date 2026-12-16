@@ -5,6 +5,8 @@ WHISPER_PINS, que a loja de modelos já baixou para MODELS_DIR. Na GPU, as DLLs 
 CUDA 12 que o CTranslate2 exige são carregadas por cuda_libs. Qualquer falha da GPU (ao
 carregar ou ao rodar) faz a transcrição inteira ser refeita na CPU (int8).
 
+Com nomes de um glossário, o áudio é transcrito duas vezes (ver name_merge).
+
 O faster_whisper só é importado ao carregar o modelo (lazy), para não atrasar a
 abertura da CLI. Os testes injetam um modelo falso por `model_factory`.
 """
@@ -22,6 +24,7 @@ from separador.cuda_libs import preload_cuda12_libraries
 from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reason
 from separador.engines.model_cache import require_model_dir, route_huggingface_logs
 from separador.engines.model_catalog import WHISPER_SOURCES
+from separador.engines.transcribers.name_merge import merge_names
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranscriptionError
 from separador.models import (
     Device,
@@ -85,7 +88,6 @@ class WhisperModelLike(Protocol):
 
 # Fábrica: (nome do modelo, dispositivo, compute_type) → modelo carregado.
 ModelFactory = Callable[[str, Device, str], WhisperModelLike]
-# Consulta ao cache: nome do modelo → True se ele já foi baixado.
 
 
 # --- Funções puras -----------------------------------------------------------------
@@ -101,7 +103,7 @@ def compute_type_for(device: Device) -> str:
         ) from exc
 
 
-def transcribe_options(language: str | None) -> dict[str, Any]:
+def transcribe_options(language: str | None, hotwords: Sequence[str] = ()) -> dict[str, Any]:
     """Parâmetros passados ao faster-whisper (ver config.py)."""
     return {
         "language": language,
@@ -110,7 +112,18 @@ def transcribe_options(language: str | None) -> dict[str, Any]:
         "condition_on_previous_text": config.WHISPER_CONDITION_ON_PREVIOUS_TEXT,
         "vad_filter": config.WHISPER_VAD_FILTER,
         "vad_parameters": {"min_silence_duration_ms": config.WHISPER_VAD_MIN_SILENCE_MS},
+        "hotwords": hotwords_prompt(hotwords),
     }
+
+
+def hotwords_prompt(hotwords: Sequence[str]) -> str | None:
+    """Nomes e termos no formato lido pelo Whisper; os que passam do limite ficam de fora."""
+    limit = config.WHISPER_MAX_HOTWORDS
+    if len(hotwords) > limit:
+        logger.info("O Whisper recebe só os %d primeiros de %d termos.", limit, len(hotwords))
+    if not hotwords:
+        return None
+    return config.WHISPER_HOTWORDS_FORMAT.format(", ".join(hotwords[:limit]))
 
 
 def progress_fraction(segment_end: float, duration: float) -> float:
@@ -240,6 +253,7 @@ class FasterWhisperTranscriber:
         device: Device,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str] = (),
     ) -> Transcript:
         """Transcreve `audio_path`; language None detecta o idioma automaticamente."""
         cancel.raise_if_cancelled()
@@ -248,7 +262,7 @@ class FasterWhisperTranscriber:
         self.last_fallback_reason = None
         try:
             return self._transcribe_with_fallback(
-                model_name, audio_path, language, on_progress, cancel
+                model_name, audio_path, language, on_progress, cancel, hotwords
             )
         except (ProcessingCancelled, TranscriptionError, ModelDownloadError):
             raise
@@ -264,12 +278,13 @@ class FasterWhisperTranscriber:
         language: str | None,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str],
     ) -> Transcript:
         """Tenta a GPU; qualquer falha dela descarta o modelo e refaz tudo na CPU."""
         if self.last_device is Device.CUDA:
             try:
                 return self._transcribe_on(
-                    model_name, Device.CUDA, audio_path, language, on_progress, cancel
+                    model_name, Device.CUDA, audio_path, language, on_progress, cancel, hotwords
                 )
             except (ProcessingCancelled, ModelDownloadError):  # a CPU não resolveria
                 raise
@@ -282,7 +297,7 @@ class FasterWhisperTranscriber:
             self.last_device = Device.CPU
             self.last_fallback_reason = reason
         return self._transcribe_on(
-            model_name, Device.CPU, audio_path, language, on_progress, cancel
+            model_name, Device.CPU, audio_path, language, on_progress, cancel, hotwords
         )
 
     def _transcribe_on(
@@ -293,28 +308,25 @@ class FasterWhisperTranscriber:
         language: str | None,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str],
     ) -> Transcript:
+        """Transcreve; com `hotwords`, de novo com eles, para acertar só os nomes."""
         model = self._get_model(model_name, device)
-        on_progress(0.0)
-        raw_segments, info = model.transcribe(str(audio_path), **transcribe_options(language))
-        collected: list[WhisperSegmentLike] = []
-        for segment in raw_segments:  # o faster-whisper transcreve durante a iteração
-            cancel.raise_if_cancelled()
-            collected.append(segment)
-            on_progress(progress_fraction(segment.end, info.duration))
-        cancel.raise_if_cancelled()
-        if language is None:
-            logger.info(
-                "Idioma detectado: %s (probabilidade %.2f)",
-                info.language,
-                info.language_probability,
-            )
-        segments = (to_segment(s) for s in filter_hallucinations(collected))
-        on_progress(1.0)
-        return Transcript(
-            language=language or info.language,
-            segments=tuple(s for s in segments if s is not None),
+        passes = 2 if hotwords else 1
+        transcript = _run_model(
+            model, audio_path, language, (), lambda part: on_progress(part / passes), cancel
         )
+        if not hotwords:
+            return transcript
+        hinted = _run_model(
+            model,
+            audio_path,
+            transcript.language,
+            hotwords,
+            lambda part: on_progress((1 + part) / passes),
+            cancel,
+        )
+        return merge_names(transcript, hinted, hotwords)
 
     def release(self) -> None:
         """Descarta todos os modelos carregados; o CTranslate2 devolve a memória da GPU."""
@@ -346,6 +358,35 @@ class FasterWhisperTranscriber:
         """Descarta o modelo para liberar a memória que ele ocupa."""
         self._models.pop((model_name, device), None)
         gc.collect()
+
+
+def _run_model(
+    model: WhisperModelLike,
+    audio_path: Path,
+    language: str | None,
+    hotwords: Sequence[str],
+    on_progress: FractionCallback,
+    cancel: CancelToken,
+) -> Transcript:
+    """Uma passada do modelo pelo áudio inteiro."""
+    on_progress(0.0)
+    raw_segments, info = model.transcribe(str(audio_path), **transcribe_options(language, hotwords))
+    collected: list[WhisperSegmentLike] = []
+    for segment in raw_segments:  # o faster-whisper transcreve durante a iteração
+        cancel.raise_if_cancelled()
+        collected.append(segment)
+        on_progress(progress_fraction(segment.end, info.duration))
+    cancel.raise_if_cancelled()
+    if language is None:
+        logger.info(
+            "Idioma detectado: %s (probabilidade %.2f)", info.language, info.language_probability
+        )
+    segments = (to_segment(s) for s in filter_hallucinations(collected))
+    on_progress(1.0)
+    return Transcript(
+        language=language or info.language,
+        segments=tuple(s for s in segments if s is not None),
+    )
 
 
 def _resolve_device(device: Device) -> Device:

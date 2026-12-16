@@ -161,11 +161,22 @@ class Segment:
 
 
 @dataclass(frozen=True, slots=True)
+class NameCorrection:
+    """Nome corrigido na transcrição; `similarity` só existe na troca por semelhança de escrita."""
+
+    original: str
+    corrected: str
+    time: float  # em segundos, no vídeo
+    similarity: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Transcript:
-    """Resultado completo da transcrição."""
+    """Resultado completo da transcrição; `corrections` são as trocas já feitas pelo glossário."""
 
     language: str
     segments: tuple[Segment, ...]
+    corrections: tuple[NameCorrection, ...] = ()
 
     @property
     def words(self) -> tuple[Word, ...]:
@@ -239,6 +250,50 @@ class SubtitleRules:
 
 
 @dataclass(frozen=True, slots=True)
+class GlossaryEntry:
+    """Nome ou termo de um glossário do usuário.
+
+    `term` é a forma certa, como aparece no jogo; `variants`, as formas erradas conhecidas;
+    `translation` None mantém o termo igual na tradução, como nos nomes próprios.
+    """
+
+    term: str
+    variants: tuple[str, ...] = ()
+    translation: str | None = None
+
+    def __post_init__(self) -> None:
+        """Tira espaços a mais, variações vazias, repetidas ou iguais ao termo."""
+        term = " ".join(self.term.split())
+        if not term:
+            raise InvalidDataError("Glossário: o termo não pode ser vazio.")
+        variants = dict.fromkeys(" ".join(variant.split()) for variant in self.variants)
+        kept = tuple(variant for variant in variants if variant and variant != term)
+        translation = " ".join((self.translation or "").split())
+        object.__setattr__(self, "term", term)
+        object.__setattr__(self, "variants", kept)
+        object.__setattr__(self, "translation", translation or None)
+
+
+@dataclass(frozen=True, slots=True)
+class Glossary:
+    """Glossário do usuário (em geral, um para cada jogo)."""
+
+    name: str
+    entries: tuple[GlossaryEntry, ...] = ()
+
+    def __post_init__(self) -> None:
+        name = " ".join(self.name.split())
+        if not name:
+            raise InvalidDataError("O nome do glossário não pode ser vazio.")
+        object.__setattr__(self, "name", name)
+
+    @property
+    def terms(self) -> tuple[str, ...]:
+        """As formas certas, na ordem do glossário."""
+        return tuple(entry.term for entry in self.entries)
+
+
+@dataclass(frozen=True, slots=True)
 class GlossaryTerm:
     """Termo com tradução fixa; `target` igual a `source` mantém o termo como está."""
 
@@ -288,6 +343,7 @@ class JobConfig:
     device: Device = Device.AUTO
     outputs: OutputSelection = field(default_factory=OutputSelection)
     subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
+    glossary: Glossary | None = None  # nomes e termos do jogo
     keep_work_files: bool = False  # manter a pasta de trabalho (ou KEEP_WORK_FILES no config)
 
 
@@ -310,6 +366,7 @@ class JobResult:
     device_used: Device
     warnings: tuple[str, ...]
     step_seconds: dict[StepName, float]
+    names_corrected: int | None = None  # trocas feitas pelo glossário; None sem glossário
 
     @property
     def files(self) -> tuple[Path, ...]:
@@ -442,6 +499,7 @@ class SubtitleTranslationJob:
     quality: TranslationQuality = TranslationQuality.STANDARD
     device: Device = Device.AUTO
     subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
+    glossary: Glossary | None = None
 
 
 @dataclass(frozen=True, slots=True)

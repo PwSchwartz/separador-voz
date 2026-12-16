@@ -10,3 +10,10 @@ def format_bytes(size: int) -> str:
     if megabytes < MB_PER_GB:
         return f"{megabytes} MB"
     return f"{size / BYTES_PER_MB / MB_PER_GB:.1f} GB".replace(".", ",")
+
+
+def format_corrections(count: int) -> str:
+    """Quantos nomes o glossário corrigiu: "3 nomes corrigidos pelo glossário"."""
+    if count == 0:
+        return "nenhum nome corrigido pelo glossário"
+    return f"{count} {'nome corrigido' if count == 1 else 'nomes corrigidos'} pelo glossário"

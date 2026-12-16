@@ -27,6 +27,7 @@ CUSTOM = UserPreferences(
     source_language="pt",
     target_language="ja",
     translation_quality=TranslationQuality.NATURAL,
+    glossary="The Witcher 3",
     outputs=OutputSelection(voice=True, background=False, subtitles=True),
     max_chars_per_line=32,
     max_lines=1,
@@ -151,6 +152,7 @@ INVALID_VALUES: dict[str, list[object]] = {
     "source_language": ["xx", 5, ""],
     "target_language": ["xx", 5, ""],
     "translation_quality": ["ótima", 1, None],
+    "glossary": [5, ["x"]],
     "outputs": [
         {"voice": False, "background": False, "subtitles": False},
         {"voice": "sim"},

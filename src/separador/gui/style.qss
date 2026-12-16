@@ -276,3 +276,47 @@ QLabel#modelStatus {
 QLabel#modelStatus[installed="true"] {
     color: #5CC98B;
 }
+
+/* Diálogo "Glossários" */
+QLineEdit {
+    background: #23272F;
+    border: 1px solid #2A2E36;
+    border-radius: 6px;
+    padding: 5px 8px;
+    selection-background-color: #F2A33A;
+    selection-color: #1A1207;
+}
+QListWidget, QTableWidget {
+    background: #1A1D23;
+    alternate-background-color: #1E2229;
+    border: 1px solid #2A2E36;
+    border-radius: 8px;
+    gridline-color: #2A2E36;
+    outline: none;
+}
+QListWidget::item {
+    padding: 7px 10px;
+}
+QListWidget::item:selected {
+    background: #F2A33A;
+    color: #1A1207;
+}
+QTableWidget::item {
+    padding: 4px 8px;
+}
+QTableWidget::item:selected {
+    background: #3A3226;
+    color: #ECEEF1;
+}
+QTableWidget QLineEdit {
+    border: 1px solid #F2A33A;
+    border-radius: 0;
+    padding: 0 6px;
+}
+QHeaderView::section {
+    background: #23272F;
+    color: #A5ABB5;
+    border: none;
+    border-bottom: 1px solid #2A2E36;
+    padding: 7px 8px;
+}

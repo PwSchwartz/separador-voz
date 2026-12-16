@@ -18,6 +18,9 @@ from separador.models import (
     AiModel,
     Device,
     DeviceDecision,
+    Glossary,
+    GlossaryEntry,
+    GlossaryTerm,
     ProgressEvent,
     StepName,
     SubtitleTranslationJob,
@@ -96,6 +99,18 @@ def test_writes_the_translation_next_to_the_original(subtitle: Path) -> None:
     assert result.cue_count == len(translated) == 3
     assert [(c.start, c.end) for c in translated] == [(c.start, c.end) for c in cues(*ENGLISH)]
     assert harness.translator.releases == 1
+
+
+def test_glossary_goes_to_the_translator_and_the_original_is_kept(tmp_path: Path) -> None:
+    path = write_srt(cues("Hello, Gerald!"), tmp_path / "a.srt")
+    glossary = Glossary("x", (GlossaryEntry("Geralt", ("Gerald",)),))
+    harness = Harness()
+    harness.run(SubtitleTranslationJob(path, "pt", source_language="en", glossary=glossary))
+    assert harness.translator.texts == ["Hello, Gerald!"]
+    assert harness.translator.glossaries == [
+        (GlossaryTerm("Geralt", "Geralt"), GlossaryTerm("Gerald", "Geralt"))
+    ]
+    assert "Gerald" in path.read_text(encoding="utf-8-sig")
 
 
 def test_downloads_the_model_and_reports_the_progress(subtitle: Path) -> None:

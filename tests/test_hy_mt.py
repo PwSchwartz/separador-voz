@@ -9,7 +9,7 @@ from separador import config
 from separador.cancellation import CancelToken
 from separador.engines.base import Translator
 from separador.engines.translators import hy_mt
-from separador.engines.translators.hy_mt import HyMtTranslator, build_prompt, has_term
+from separador.engines.translators.hy_mt import HyMtTranslator, build_prompt
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranslationError
 from separador.models import Device, GlossaryTerm, HardwareInfo, TranslationQuality
 
@@ -95,21 +95,6 @@ def test_prompt_with_glossary_has_only_the_terms_in_the_text() -> None:
 
 def test_glossary_without_matches_uses_the_plain_prompt() -> None:
     assert build_prompt("Hello.", "pt", TERMS) == build_prompt("Hello.", "pt")
-
-
-@pytest.mark.parametrize(
-    ("text", "term", "expected"),
-    [
-        ("Open the chest!", "chest", True),
-        ("CHEST", "chest", True),
-        ("The orchestra plays", "chest", False),
-        ("Two bosses", "boss", False),
-        ("中ボスを倒せ", "ボス", True),
-        ("Use C++ here", "C++", True),
-    ],
-)
-def test_has_term(text: str, term: str, expected: bool) -> None:
-    assert has_term(text, term) is expected
 
 
 def test_every_offered_language_has_a_name_for_the_prompt() -> None:

@@ -13,6 +13,7 @@ from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from separador import config
-from separador.models import StepName, TranslationQuality
+from separador.models import Glossary, StepName, TranslationQuality
 
 
 def set_style_property(widget: QWidget, name: str, value: object) -> None:
@@ -227,6 +228,29 @@ class NaturalTranslationChoice(QWidget):
     def _on_clicked(self, checked: bool) -> None:
         self._wanted = checked
         self.changed.emit()
+
+
+class GlossaryCombo(QComboBox):
+    """Caixa "Glossário": "Nenhum" e os glossários do usuário."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._glossaries: tuple[Glossary, ...] = ()
+        self.set_glossaries((), None)
+
+    def set_glossaries(self, glossaries: Sequence[Glossary], selected: str | None) -> None:
+        """Troca a lista; um `selected` que não existe mais vira "Nenhum"."""
+        self._glossaries = tuple(glossaries)
+        names = [glossary.name for glossary in glossaries]
+        self.clear()
+        self.addItem("Nenhum")
+        self.addItems(names)
+        self.setCurrentIndex(names.index(selected) + 1 if selected in names else 0)
+
+    def glossary(self) -> Glossary | None:
+        """O glossário escolhido, ou None em "Nenhum"."""
+        index = self.currentIndex()
+        return self._glossaries[index - 1] if index > 0 else None
 
 
 def _quality(natural: bool) -> TranslationQuality:

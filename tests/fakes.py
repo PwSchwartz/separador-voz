@@ -84,7 +84,12 @@ class FakeSeparator(FakeEngine):
 
 
 class FakeTranscriber(FakeEngine):
-    """Devolve sempre a mesma transcrição curta."""
+    """Devolve sempre a mesma transcrição curta; `hotwords` guarda os nomes recebidos."""
+
+    def __init__(self, fall_back: bool = False, text: str = "olá mundo") -> None:
+        super().__init__(fall_back)
+        self.text = text
+        self.hotwords: list[tuple[str, ...]] = []
 
     def transcribe(
         self,
@@ -94,13 +99,15 @@ class FakeTranscriber(FakeEngine):
         device: Device,
         on_progress: FractionCallback,
         cancel: CancelToken,
+        hotwords: Sequence[str] = (),
     ) -> Transcript:
+        self.hotwords.append(tuple(hotwords))
         self._run(device, on_progress, cancel)
-        words = (
-            Word(text="olá", start=0.0, end=0.5, probability=0.99),
-            Word(text="mundo", start=0.6, end=1.2, probability=0.95),
+        words = tuple(
+            Word(text=text, start=index * 0.6, end=index * 0.6 + 0.5, probability=0.95)
+            for index, text in enumerate(self.text.split())
         )
-        segment = Segment(text="olá mundo", start=0.0, end=1.2, words=words)
+        segment = Segment(text=self.text, start=0.0, end=words[-1].end, words=words)
         return Transcript(language=language or "pt", segments=(segment,))
 
 

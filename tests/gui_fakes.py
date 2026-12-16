@@ -1,12 +1,15 @@
 """Pipeline, hardware, leitura de vídeo e diálogos falsos para os testes da interface."""
 
 import threading
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtWidgets import QWidget
 
 from separador.cancellation import CancelToken
 from separador.errors import ProcessingCancelled, SeparadorError
+from separador.glossaries.store import GlossaryStore
 from separador.gui.dialogs import Dialogs
 from separador.gui.translate_dialog import TranslateOptions
 from separador.model_manager import ModelManager
@@ -91,6 +94,7 @@ class FakePipeline:
         self.mode = mode
         self.jobs: list[JobConfig] = []
         self.warnings: tuple[str, ...] = ()
+        self.names_corrected: int | None = None
         self.after_cancel: SeparadorError = ProcessingCancelled("Cancelado.")
         self.release = threading.Event()
 
@@ -109,7 +113,7 @@ class FakePipeline:
                 threading.Event().wait(0.01)
             if cancel.is_cancelled:
                 raise self.after_cancel
-        return make_result(job, self.warnings)
+        return replace(make_result(job, self.warnings), names_corrected=self.names_corrected)
 
 
 class FakeSubtitleTranslator:
@@ -180,6 +184,10 @@ class FakeDialogs(Dialogs):
         self.translate_options: list[TranslateOptions] = []
         self.confirm_delete = True
         self.delete_questions: list[str] = []
+        self.glossary_name: str | None = None
+        self.csv: Path | None = None
+        self.csv_names: list[str] = []
+        self.on_edit: Callable[[GlossaryStore, str | None], str | None] = lambda _, name: name
 
     def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
         self.video_starts.append(start)
@@ -225,6 +233,25 @@ class FakeDialogs(Dialogs):
     def confirm_delete_models(self, parent: QWidget, size: str) -> bool:
         self.delete_questions.append(size)
         return self.confirm_delete
+
+    def edit_glossaries(
+        self, parent: QWidget, store: GlossaryStore, active: str | None, log_path: Path | None
+    ) -> str | None:
+        return self.on_edit(store, active)
+
+    def ask_glossary_name(self, parent: QWidget, title: str, current: str) -> str | None:
+        return self.glossary_name
+
+    def confirm_delete_glossary(self, parent: QWidget, name: str) -> bool:
+        self.delete_questions.append(name)
+        return self.confirm_delete
+
+    def choose_csv(self, parent: QWidget) -> Path | None:
+        return self.csv
+
+    def choose_csv_to_save(self, parent: QWidget, filename: str) -> Path | None:
+        self.csv_names.append(filename)
+        return self.csv
 
     def open_file(self, path: Path) -> None:
         self.opened.append(path)

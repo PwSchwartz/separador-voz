@@ -18,6 +18,7 @@ from separador.hardware import choose_device, detect_hardware, natural_translati
 from separador.models import (
     Device,
     DeviceDecision,
+    Glossary,
     HardwareInfo,
     JobConfig,
     MediaInfo,
@@ -61,6 +62,7 @@ class ScreenState:
     language: str | None = None  # None = detectar automaticamente
     target_language: str | None = None  # None = não traduzir
     translation_quality: TranslationQuality = TranslationQuality.STANDARD
+    glossary: Glossary | None = None
     precision: Precision = Precision.BALANCED
     max_chars: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -106,6 +108,7 @@ def build_job(state: ScreenState) -> JobConfig:
         device=state.device,
         outputs=outputs,
         subtitle_rules=rules,
+        glossary=state.glossary if state.subtitles else None,
     )
 
 

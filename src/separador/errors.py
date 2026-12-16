@@ -71,5 +71,9 @@ class PreferencesError(SeparadorError):
     """Falha ao gravar as preferências do usuário."""
 
 
+class GlossaryError(SeparadorError):
+    """Falha ao ler, gravar, importar ou exportar um glossário."""
+
+
 class ProcessingCancelled(SeparadorError):  # noqa: N818 - nome definido pelo roteiro
     """O processamento foi cancelado pelo usuário."""
