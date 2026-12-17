@@ -801,12 +801,15 @@ try {
 
         $video = New-SyntheticVideo (Join-Path $AppDir 'ffmpeg\ffmpeg.exe') $SmokeDir
         $output = Join-Path $SmokeDir 'saida'
-        $arguments = @('processar', $video, '--faixa', '0', '--precisao', 'rapida', '--saida', $output)
+        $arguments = @('processar', $video, '--faixa', '0', '--precisao', 'rapida', '--separar-falantes',
+            '--saida', $output)
         if ($SemGPU) { $arguments += @('--dispositivo', 'cpu') }
         $result = Invoke-Smoke -Exe $cli -Arguments $arguments -TimeoutSeconds 1800
         $folder = Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($video))
         Assert-Smoke "$CliName.exe processar (vídeo sintético de duas faixas)" $result {
             param($out)
+            # Se a separação das falas falhar, o app só avisa: o teste é que precisa acusar.
+            if ($out -match 'sem\s+separar\s+as\s+falas') { return $false }
             foreach ($name in 'voz.wav', 'fundo.wav', 'legenda.srt') {
                 $file = Join-Path $folder $name
                 if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {

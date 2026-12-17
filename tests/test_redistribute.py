@@ -1,5 +1,8 @@
 """Volta do texto traduzido para os blocos da legenda original."""
 
+from dataclasses import replace
+from itertools import groupby
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -9,6 +12,7 @@ from separador.models import Cue, SubtitleRules
 from separador.subtitles.builder import rules_for_language, text_width
 from separador.subtitles.redistribute import divide, translated_cues
 from separador.subtitles.sentences import split_sentences
+from separador.subtitles.speakers import dialogue_dash
 from separador.subtitles.unspaced import break_offsets, is_unspaced
 from tests.test_sentences import cue, cues
 
@@ -85,8 +89,61 @@ def test_missing_translation_keeps_the_original_text() -> None:
 
 
 def test_dialogue_keeps_one_line_per_person() -> None:
-    result = translate(cues("- Ready? / - No."), ["- Pronto?", "- Não."])
+    result = translate(cues("- Ready? / - No."), ["Pronto?", "Não."])
     assert result[0].lines == ("- Pronto?", "- Não.")
+
+
+def people(*speakers: tuple[int, ...]) -> list[Cue]:
+    """Blocos em inglês de uma pessoa ou, com duas, de diálogo."""
+    return [
+        replace(cue(index, "-Ready? / -No." if len(who) > 1 else "Come here."), speakers=who)
+        for index, who in enumerate(speakers, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "answers", "expected"),
+    [
+        ("pt", ["Pronto?", "Não."], ("- Pronto?", "- Não.")),
+        ("de", ["Bereit?", "Nein."], ("-Bereit?", "-Nein.")),
+        ("zh", ["准备好了吗？", "没有。"], ("-准备好了吗？", "-没有。")),
+        # Se o modelo repetir um travessão, ele não fica dobrado.
+        ("pt", ["– Pronto?", "- Não."], ("- Pronto?", "- Não.")),
+    ],
+)
+def test_dash_follows_the_target_language(
+    language: str, answers: list[str], expected: tuple[str, ...]
+) -> None:
+    [block] = translate(people((4, 2)), answers, language)
+    assert block.lines == expected
+    assert block.speakers == (4, 2)
+
+
+def test_japanese_dialogue_becomes_one_block_per_person() -> None:
+    result = translate(people((4, 2)), ["準備はいい？", "まだ。"], "ja")
+    assert [(b.lines, b.speakers) for b in result] == [
+        (("準備はいい？",), (4,)),
+        (("まだ。",), (2,)),
+    ]
+    assert (result[0].start, result[-1].end) == (1.0, 2.0)
+    assert result[0].end == result[1].start
+
+
+def test_dialogue_too_long_for_its_lines_keeps_the_people_apart() -> None:
+    rules = SubtitleRules(max_chars_per_line=18)
+    answers = ["Você está pronto para ir?", "Ainda não, espere um pouco."]
+    result = translate(people((4, 2)), answers, rules=rules)
+    assert [(" ".join(b.lines), b.speakers) for b in result] == [
+        ("Você está pronto para ir?", (4,)),
+        ("Ainda não, espere um pouco.", (2,)),
+    ]
+
+
+def test_split_block_keeps_its_speaker() -> None:
+    rules = SubtitleRules(max_chars_per_line=12)
+    result = translate(people((3,), (1,)), ["Venha já para cá, por favor.", "Venha."], rules=rules)
+    assert [b.speakers for b in result] == [(3,)] * (len(result) - 1) + [(1,)]
+    assert len(result) > 2
 
 
 def test_dialogue_that_does_not_fit_is_split() -> None:
@@ -168,3 +225,49 @@ def test_invariants(
     assert all(a.end <= b.start for a, b in zip(result, result[1:], strict=False))
     assert (result[0].start, result[-1].end) == (original[0].start, original[-1].end)
     assert {b.start for b in original} & {b.start for b in result}
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    people_of=st.lists(
+        st.lists(st.integers(1, 4), min_size=1, max_size=2, unique=True).map(tuple),
+        min_size=1,
+        max_size=6,
+    ),
+    data=st.data(),
+    max_chars=st.integers(9, 42),
+    max_lines=st.integers(1, 3),
+    language=st.sampled_from(["pt", "en", "ko", "ja", "zh"]),
+)
+def test_speaker_invariants(
+    people_of: list[tuple[int, ...]],
+    data: st.DataObject,
+    max_chars: int,
+    max_lines: int,
+    language: str,
+) -> None:
+    original = people(*people_of)
+    sentences = split_sentences(original, "en")
+    target = asian if language in config.LANGUAGES_WITHOUT_SPACES else phrase
+    answers = [data.draw(target) for _ in sentences]
+    asked = SubtitleRules(max_chars_per_line=max_chars, max_lines=max_lines)
+    result = translated_cues(original, sentences, answers, language, asked)
+
+    dash = dialogue_dash(language)
+    rules = rules_for_language(asked, language)
+    for block in result:
+        assert len(block.lines) <= max_lines
+        # No máximo duas pessoas, uma por linha, com o travessão do idioma de destino.
+        assert len(block.speakers) in (1, 2)
+        if len(block.speakers) == 2:
+            assert dash is not None
+            assert len(block.lines) == 2
+            assert all(line.startswith(dash) for line in block.lines)
+            assert all(text_width(line, rules) <= rules.max_chars_per_line for line in block.lines)
+    # Quem fala aparece na mesma ordem.
+    order = [who for block in result for who in block.speakers]
+    wanted = [who for block in original for who in block.speakers]
+    assert [who for who, _ in groupby(order)] == [who for who, _ in groupby(wanted)]
+    assert all(a.end <= b.start for a, b in zip(result, result[1:], strict=False))
+    assert all(b.start < b.end for b in result)
+    assert (result[0].start, result[-1].end) == (original[0].start, original[-1].end)

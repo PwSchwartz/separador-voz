@@ -33,12 +33,13 @@ from separador.pipeline import Pipeline, PipelineRunner, inspect_media, planned_
 logger = logging.getLogger(__name__)
 
 # Etapas mostradas no cartão de progresso. A de baixar modelos só aparece quando o pipeline
-# avisa que ela está rodando.
+# avisa que ela está rodando; a das falas por pessoa, quando a opção está ligada.
 DISPLAYED_STEPS: tuple[StepName, ...] = (
     StepName.DOWNLOAD_MODELS,
     StepName.EXTRACT_AUDIO,
     StepName.SEPARATE,
     StepName.TRANSCRIBE,
+    StepName.DIARIZE,
     StepName.BUILD_SUBTITLES,
     StepName.TRANSLATE,
     StepName.EXPORT,
@@ -63,6 +64,7 @@ class ScreenState:
     target_language: str | None = None  # None = não traduzir
     translation_quality: TranslationQuality = TranslationQuality.STANDARD
     glossary: Glossary | None = None
+    split_speakers: bool = False
     precision: Precision = Precision.BALANCED
     max_chars: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -76,6 +78,11 @@ class ScreenState:
     def translation_target(self) -> str | None:
         """Idioma da tradução, se houver legenda para traduzir."""
         return self.target_language if self.subtitles else None
+
+    @property
+    def splits_speakers(self) -> bool:
+        """Separar as falas por pessoa, se houver legenda."""
+        return self.split_speakers and self.subtitles
 
 
 def validation_problem(state: ScreenState) -> str | None:
@@ -109,6 +116,7 @@ def build_job(state: ScreenState) -> JobConfig:
         outputs=outputs,
         subtitle_rules=rules,
         glossary=state.glossary if state.subtitles else None,
+        split_speakers=state.splits_speakers,
     )
 
 
@@ -135,7 +143,11 @@ def steps_to_run(state: ScreenState) -> tuple[StepName, ...]:
         outputs = OutputSelection(state.voice, state.background, state.subtitles)
     except InvalidDataError:
         return ()
-    return planned_steps(outputs, translate=state.translation_target is not None)
+    return planned_steps(
+        outputs,
+        translate=state.translation_target is not None,
+        split_speakers=state.splits_speakers,
+    )
 
 
 class Controller(QObject):

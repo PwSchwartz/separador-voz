@@ -189,13 +189,15 @@ class Dialogs:
         )
         return answer is QMessageBox.StandardButton.Yes
 
-    def show_models(self, parent: QWidget, manager: ModelManager, log_path: Path | None) -> None:
+    def show_models(
+        self, parent: QWidget, manager: ModelManager, log_path: Path | None, speakers: bool
+    ) -> None:
         """Lista os modelos de IA, com download e exclusão."""
 
         def show_error(dialog: QWidget, error: SeparadorError) -> None:
             self.show_error(dialog, error, log_path)
 
-        ModelsDialog(manager, self, show_error, parent).exec()
+        ModelsDialog(manager, self, show_error, parent, speakers).exec()
 
     def show_translate(
         self,

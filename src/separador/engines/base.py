@@ -106,6 +106,36 @@ class Transcriber(Protocol):
         ...
 
 
+class Diarizer(Protocol):
+    """Descobre quem diz cada palavra de uma transcrição (diarização).
+
+    Roda sempre na CPU: é rápido nela, e assim não disputa a memória da GPU.
+    """
+
+    name: str
+
+    def identify(
+        self,
+        audio_path: Path,
+        transcript: Transcript,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> tuple[int, ...]:
+        """Número de quem diz cada palavra de `transcript.words`, na mesma ordem.
+
+        `audio_path` é a faixa de voz já separada, a mesma que foi transcrita. As pessoas são
+        numeradas a partir de 1, na ordem em que falam pela primeira vez.
+
+        Lança DiarizationError em caso de falha e ProcessingCancelled se o
+        cancelamento for pedido.
+        """
+        ...
+
+    def release(self) -> None:
+        """Libera os modelos e a memória que eles ocupam (pode ser chamado várias vezes)."""
+        ...
+
+
 class Translator(Protocol):
     """Traduz textos curtos (as frases da legenda) entre idiomas."""
 

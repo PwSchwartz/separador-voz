@@ -89,8 +89,8 @@ def load_video(window: MainWindow, qtbot: QtBot, path: Path = VIDEO) -> None:
 
 
 def states(window: MainWindow) -> list[StepState]:
-    """Estados das etapas de sempre (as outras duas têm testes próprios)."""
-    others = (StepName.TRANSLATE, StepName.DOWNLOAD_MODELS)
+    """Estados das etapas de sempre (as outras têm testes próprios)."""
+    others = (StepName.DIARIZE, StepName.TRANSLATE, StepName.DOWNLOAD_MODELS)
     return [window.step_list.state(step) for step in StepName if step not in others]
 
 

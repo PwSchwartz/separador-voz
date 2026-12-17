@@ -13,7 +13,7 @@ from huggingface_hub.errors import HfHubHTTPError
 
 from separador import config
 from separador.cancellation import CancelToken
-from separador.engines.model_cache import is_complete
+from separador.engines.model_cache import is_complete, require_model_dir
 from separador.engines.model_catalog import ModelSource
 from separador.engines.model_store import HubModelStore
 from separador.errors import ModelDownloadError, ModelStorageError, ProcessingCancelled
@@ -139,6 +139,21 @@ def test_download_puts_the_model_where_the_libraries_look(
     assert received == sorted(received)
     assert received[0] == 0
     assert received[-1] == SIZE
+
+
+def test_files_in_a_subfolder_stay_together(client: FakeHubClient) -> None:
+    """O Nemotron guarda o modelo e os pesos dele na pasta onnx/."""
+    files = {"onnx/model.onnx": b"grafo", "onnx/model.onnx_data": b"pesos" * 10}
+    client.files = files
+    source = ModelSource(MODEL, pin(REPO, files))
+    store = HubModelStore(client, (source,), retry_seconds=0.0)
+    download(store)
+    assert installed(store) == [True]
+    folder = require_model_dir(MODEL.name, source.pin)
+    assert {name: (folder / name).read_bytes() for name in files} == files
+    assert not list((config.MODELS_DIR / config.PARTIAL_DOWNLOADS_DIRNAME).iterdir())
+    store.delete_all()
+    assert installed(store) == [False]
 
 
 def test_weights_are_the_last_file(store: HubModelStore, client: FakeHubClient) -> None:

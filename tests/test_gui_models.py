@@ -18,13 +18,24 @@ from separador.gui.models_dialog import (
     DOWNLOAD_LABEL,
     PRECISION_READY_LABEL,
     READY_OFFLINE,
+    SPEAKERS_READY_OFFLINE,
     TRANSLATION_READY_OFFLINE,
+    Extra,
     ModelsDialog,
 )
 from separador.gui.widgets import StepList, StepState
 from separador.model_manager import ModelManager
 from separador.models import AiModel, Precision, ProgressEvent, StepName, TranslationQuality
-from tests.fakes import DEMUCS, HY_MT_SMALL, LARGE, MEDIUM, SMALL, FakeModelStore
+from tests.fakes import (
+    CAMPPLUS,
+    DEMUCS,
+    HY_MT_SMALL,
+    LARGE,
+    MEDIUM,
+    NEMOTRON,
+    SMALL,
+    FakeModelStore,
+)
 from tests.gui_fakes import HARDWARE, FakeDialogs, FakeMedia, FakePipeline, fake_choose_device
 
 TIMEOUT_MS = 10_000
@@ -48,12 +59,14 @@ class HeldStore(FakeModelStore):
 class Screen:
     """Diálogo aberto com uma loja falsa, perguntas falsas e registro de erros."""
 
-    def __init__(self, qtbot: QtBot, store: FakeModelStore) -> None:
+    def __init__(self, qtbot: QtBot, store: FakeModelStore, speakers: bool = False) -> None:
         self.qtbot = qtbot
         self.store = store
         self.prompts = FakeDialogs()
         self.errors: list[SeparadorError] = []
-        self.dialog = ModelsDialog(ModelManager(store), self.prompts, self._show_error)
+        self.dialog = ModelsDialog(
+            ModelManager(store), self.prompts, self._show_error, speakers=speakers
+        )
         qtbot.addWidget(self.dialog)
         self.dialog.show()
         self.wait_idle()
@@ -135,6 +148,34 @@ def test_translation_model_is_downloaded_alone(open_screen: OpenScreen) -> None:
     assert screen.dialog.message.text() == TRANSLATION_READY_OFFLINE
     button = screen.dialog.download_buttons[TranslationQuality.STANDARD]
     assert (button.text(), button.isEnabled()) == (PRECISION_READY_LABEL, False)
+
+
+def test_speaker_models_appear_only_when_the_option_is_on(qtbot: QtBot) -> None:
+    hidden = Screen(qtbot, FakeModelStore([NEMOTRON]))
+    assert not {NEMOTRON, CAMPPLUS} & set(hidden.dialog.status_labels)
+    assert Extra.SPEAKERS not in hidden.dialog.download_buttons
+    # O espaço é o total do disco, e "Apagar" leva tudo: o que está escondido também conta.
+    assert hidden.dialog.disk_label.text() == "Espaço em disco ocupado: 400 MB"
+    hidden.dialog.controller.shutdown()
+
+    shown = Screen(qtbot, FakeModelStore([NEMOTRON]), speakers=True)
+    assert shown.statuses()[-2:] == ["Baixado (400 MB)", "Não baixado (28 MB)"]
+    button = shown.dialog.download_buttons[Extra.SPEAKERS]  # um botão para os dois
+    assert len(shown.buttons()) == 6
+    layout = shown.dialog.layout()
+    assert layout is not None
+
+    def fits() -> bool:
+        return shown.dialog.height() >= layout.totalHeightForWidth(shown.dialog.width())
+
+    qtbot.waitUntil(fits, timeout=TIMEOUT_MS)  # a lista maior não corta o texto
+    button.click()
+    shown.wait_idle()
+    qtbot.waitUntil(lambda: shown.statuses()[-1] == "Baixado (28 MB)", timeout=TIMEOUT_MS)
+    assert shown.store.downloads == [CAMPPLUS]
+    assert shown.dialog.message.text() == SPEAKERS_READY_OFFLINE
+    assert (button.text(), button.isEnabled()) == (PRECISION_READY_LABEL, False)
+    shown.dialog.controller.shutdown()
 
 
 def test_download_shows_progress_and_updates_the_list(

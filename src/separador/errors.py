@@ -43,6 +43,10 @@ class TranscriptionError(SeparadorError):
     """Falha ao transcrever o áudio."""
 
 
+class DiarizationError(SeparadorError):
+    """Falha ao descobrir quem diz cada fala."""
+
+
 class ModelDownloadError(SeparadorError):
     """Falha ao baixar um modelo de IA (em geral, falta de conexão)."""
 

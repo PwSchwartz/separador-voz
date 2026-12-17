@@ -1,6 +1,6 @@
 [project]
 name = "separador"
-version = "3.1.0"
+version = "3.2.0"
 description = "Separa voz e fundo de gravações de gameplay e gera legendas .srt."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -16,6 +16,7 @@ dependencies = [
     "julius>=0.2.8",
     "numpy>=2",
     "nvidia-cublas-cu12>=12.9,<12.9.3",
+    "onnxruntime>=1.32.0",
     "pyside6-essentials>=6.12.1",
     "pyyaml>=6.0.4",
     "soundfile>=0.14.0",
@@ -85,7 +86,7 @@ mypy_path = "src"
 
 # Pacotes de terceiros sem tipos (sem py.typed nem stubs). Só isso é relaxado.
 [[tool.mypy.overrides]]
-module = ["soundfile", "faster_whisper", "faster_whisper.*", "ctranslate2"]
+module = ["soundfile", "faster_whisper", "faster_whisper.*", "ctranslate2", "onnxruntime"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -52,6 +52,7 @@ class UserPreferences:
     target_language: str | None = None  # None = não traduzir
     translation_quality: TranslationQuality = TranslationQuality.STANDARD
     glossary: str | None = None  # nome do glossário; None = nenhum
+    split_speakers: bool = False  # separar as falas da legenda por pessoa
     outputs: OutputSelection = field(default_factory=OutputSelection)
     max_chars_per_line: int = _DEFAULT_RULES.max_chars_per_line
     max_lines: int = _DEFAULT_RULES.max_lines
@@ -153,6 +154,7 @@ def preferences_from_dict(data: Mapping[str, Any]) -> UserPreferences:
             "translation_quality", _enum(TranslationQuality), defaults.translation_quality
         ),
         glossary=reader.read("glossary", _optional(_text), None),
+        split_speakers=reader.read("split_speakers", _bool, defaults.split_speakers),
         outputs=reader.read("outputs", _outputs, defaults.outputs),
         max_chars_per_line=reader.read(
             "max_chars_per_line", _max_chars_per_line, defaults.max_chars_per_line
@@ -277,6 +279,7 @@ def preferences_to_dict(prefs: UserPreferences) -> RawPreferences:
         "target_language": prefs.target_language,
         "translation_quality": prefs.translation_quality.value,
         "glossary": prefs.glossary,
+        "split_speakers": prefs.split_speakers,
         "outputs": {
             "voice": prefs.outputs.voice,
             "background": prefs.outputs.background,

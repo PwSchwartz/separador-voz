@@ -267,13 +267,14 @@ class StepState(StrEnum):
     INTERRUPTED = "interrupted"
 
 
-# Etapas que ficam escondidas enquanto não rodam (as outras aparecem como ignoradas).
-OPTIONAL_STEPS: frozenset[StepName] = frozenset({StepName.DOWNLOAD_MODELS})
+# Etapas que ficam escondidas se não vão rodar (as outras aparecem como ignoradas).
+OPTIONAL_STEPS: frozenset[StepName] = frozenset({StepName.DOWNLOAD_MODELS, StepName.DIARIZE})
 STEP_TITLES: dict[StepName, str] = {
     StepName.DOWNLOAD_MODELS: "Baixar modelos",
     StepName.EXTRACT_AUDIO: "Extrair o áudio",
     StepName.SEPARATE: "Separar voz e fundo",
     StepName.TRANSCRIBE: "Transcrever a fala",
+    StepName.DIARIZE: "Separar as falas por pessoa",
     StepName.BUILD_SUBTITLES: "Montar as legendas",
     StepName.TRANSLATE: "Traduzir a legenda",
     StepName.EXPORT: "Gravar os arquivos",

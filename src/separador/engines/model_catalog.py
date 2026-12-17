@@ -15,6 +15,7 @@ from separador.models import AiModel, ModelPin, Precision, TranslationQuality
 DEMUCS_ENGINE: Final[str] = "demucs"
 WHISPER_ENGINE: Final[str] = "faster-whisper"
 HY_MT_ENGINE: Final[str] = "hy-mt3"
+NEMOTRON_ENGINE: Final[str] = "nemotron"
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,9 +52,16 @@ HY_MT_SOURCES: Final[dict[TranslationQuality, ModelSource]] = {
     )
     for quality in TranslationQuality
 }
+# O motor de falas por pessoa usa os dois juntos.
+NEMOTRON_SOURCE: Final[ModelSource] = _source(
+    "Nemotron 3 Diarization", NEMOTRON_ENGINE, config.NEMOTRON_PIN
+)
+CAMPPLUS_SOURCE: Final[ModelSource] = _source("CAM++", NEMOTRON_ENGINE, config.CAMPPLUS_PIN)
 
 CATALOG: Final[tuple[ModelSource, ...]] = (
     DEMUCS_SOURCE,
     *WHISPER_SOURCES.values(),
     *HY_MT_SOURCES.values(),
+    NEMOTRON_SOURCE,
+    CAMPPLUS_SOURCE,
 )

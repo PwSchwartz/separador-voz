@@ -2,7 +2,8 @@
 
 Cada frase traduzida é repartida entre os blocos de onde veio, na proporção do texto
 original, preferindo cortar depois de pontuação. Os tempos dos blocos não mudam; um bloco
-em que a tradução não cabe vira blocos consecutivos dentro do mesmo tempo.
+em que a tradução não cabe vira blocos consecutivos dentro do mesmo tempo. Num bloco de
+diálogo, cada pessoa continua na sua linha, com o travessão do idioma da tradução.
 """
 
 from collections.abc import Sequence
@@ -24,9 +25,9 @@ from separador.subtitles.sentences import (
     Sentence,
     is_dialogue,
     join_texts,
-    opens_dialogue,
     plain_lines,
 )
+from separador.subtitles.speakers import dialogue_dash, without_dash
 from separador.subtitles.wrap import is_weak_word, normalize_text, wrap_text
 
 
@@ -147,10 +148,32 @@ def _joined(units: Sequence[str], rules: SubtitleRules) -> str:
 def fit_cue(cue: Cue, texts: Sequence[str], rules: SubtitleRules) -> list[Cue]:
     """Bloco com estes textos, ou vários blocos consecutivos se eles não couberem em um."""
     if len(texts) > 1 and is_dialogue(plain_lines(cue)):
-        lines = tuple(texts)
-        if all(map(opens_dialogue, lines)) and _lines_fit(lines, rules):
-            return [replace(cue, lines=lines)]
+        return _fit_dialogue(cue, texts, rules)
     return _split_cue(cue, join_texts(texts, rules.language), rules)
+
+
+def _fit_dialogue(cue: Cue, texts: Sequence[str], rules: SubtitleRules) -> list[Cue]:
+    """Uma pessoa por linha ou, se não couber ou o idioma não usar diálogos, uma por bloco."""
+    texts = [without_dash(text) for text in texts]
+    dash = dialogue_dash(rules.language)
+    if dash is not None:
+        lines = tuple(dash + text for text in texts)
+        if _lines_fit(lines, rules):
+            return [replace(cue, lines=lines)]
+    blocks: list[Cue] = []
+    widths = [text_width(text, rules) for text in texts]
+    moments = [0.0, *accumulate(width / sum(widths) for width in widths)]
+    duration = cue.end - cue.start
+    for position, text in enumerate(texts):
+        part = Cue(
+            index=cue.index,
+            start=cue.start + duration * moments[position],
+            end=cue.start + duration * moments[position + 1],
+            lines=(text,),
+            speakers=cue.speakers[position : position + 1],
+        )
+        blocks += _split_cue(part, text, rules)
+    return blocks
 
 
 def _lines_fit(lines: Sequence[str], rules: SubtitleRules) -> bool:

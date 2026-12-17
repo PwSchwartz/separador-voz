@@ -5,7 +5,7 @@ from pathlib import Path
 
 from separador import config
 from separador.cancellation import CancelToken
-from separador.engines.base import ModelStore, Separator, Transcriber, Translator
+from separador.engines.base import Diarizer, ModelStore, Separator, Transcriber, Translator
 from separador.errors import ModelDownloadError
 from separador.formatting import BYTES_PER_MB
 from separador.models import (
@@ -142,13 +142,36 @@ class FakeTranslator(FakeEngine):
         return [self.answers.get(text, f"[{target_language}] {text}") for text in texts]
 
 
+class FakeDiarizer(FakeEngine):
+    """Diz que as palavras são das pessoas em `speakers`, na ordem (a última se repete)."""
+
+    def __init__(self, *speakers: int) -> None:
+        super().__init__()
+        self.speakers = speakers or (1,)
+        self.requests: list[tuple[Path, Transcript]] = []
+
+    def identify(
+        self,
+        audio_path: Path,
+        transcript: Transcript,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> tuple[int, ...]:
+        self.requests.append((audio_path, transcript))
+        self._run(Device.CPU, on_progress, cancel)
+        last = len(self.speakers) - 1
+        return tuple(self.speakers[min(i, last)] for i in range(len(transcript.words)))
+
+
 DEMUCS = AiModel("Demucs htdemucs", "demucs", 84)
 SMALL = AiModel("Whisper small", "faster-whisper", 484, Precision.FAST)
 MEDIUM = AiModel("Whisper medium", "faster-whisper", 1530, Precision.BALANCED)
 LARGE = AiModel("Whisper large-v3", "faster-whisper", 3090, Precision.MAX)
 HY_MT_SMALL = AiModel("Hy-MT3 1.8B", "hy-mt3", 1348, translation=TranslationQuality.STANDARD)
 HY_MT_LARGE = AiModel("Hy-MT3 7B", "hy-mt3", 5146, translation=TranslationQuality.NATURAL)
-MODELS = (DEMUCS, SMALL, MEDIUM, LARGE, HY_MT_SMALL, HY_MT_LARGE)
+NEMOTRON = AiModel("Nemotron 3 Diarization", "nemotron", 400)
+CAMPPLUS = AiModel("CAM++", "nemotron", 28)
+MODELS = (DEMUCS, SMALL, MEDIUM, LARGE, HY_MT_SMALL, HY_MT_LARGE, NEMOTRON, CAMPPLUS)
 DOWNLOAD_PARTS = 4
 
 
@@ -207,4 +230,5 @@ class FakeModelStore:
 _separator: Separator = FakeSeparator()
 _transcriber: Transcriber = FakeTranscriber()
 _translator: Translator = FakeTranslator()
+_diarizer: Diarizer = FakeDiarizer()
 _store: ModelStore = FakeModelStore()

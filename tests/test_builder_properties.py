@@ -5,7 +5,8 @@ blocos devem cumprir sempre.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import groupby
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -13,6 +14,7 @@ from hypothesis import strategies as st
 from separador import config
 from separador.models import Cue, Segment, SubtitleRules, Transcript, Word
 from separador.subtitles.builder import build_cues, rules_for_language
+from separador.subtitles.speakers import dialogue_dash, without_dash
 from separador.subtitles.unspaced import display_width
 from separador.subtitles.wrap import wrap_text
 
@@ -122,6 +124,101 @@ def test_cue_invariants(segments: list[list[RawWord]], rules: SubtitleRules) -> 
                 assert following.start - cue.end >= rules.min_gap - 1e-9
 
 
+# --- Falas por pessoa -------------------------------------------------------------------
+
+# Frases curtas e quase sem pausas, para haver muitos blocos de diálogo.
+quick_word = st.builds(
+    RawWord,
+    st.builds(
+        lambda body, mark: body + mark,
+        st.text(LETTERS, min_size=1, max_size=8),
+        st.sampled_from(["", ".", ".", "?", "!"]),
+    ),
+    st.floats(0.0, 0.2, allow_nan=False),
+    st.floats(0.01, 0.4, allow_nan=False),
+)
+talk_segments = st.lists(
+    st.lists(st.one_of(raw_word, quick_word, quick_word), min_size=1, max_size=15), max_size=6
+)
+speaker_numbers = st.lists(st.integers(1, 4), min_size=1, max_size=40)
+
+
+def with_random_speakers(transcript: Transcript, numbers: list[int]) -> Transcript:
+    """Quem fala muda de acordo com `numbers`, repetidos até o fim da transcrição."""
+    spoken = iter(range(len(transcript.words)))
+    segments = [
+        replace(
+            segment,
+            words=tuple(
+                replace(word, speaker=numbers[next(spoken) % len(numbers)])
+                for word in segment.words
+            ),
+        )
+        for segment in transcript.segments
+    ]
+    return replace(transcript, segments=tuple(segments))
+
+
+def check_speaker_blocks(cues: list[Cue], language: str) -> None:
+    """Uma pessoa por bloco ou, com travessão, duas pessoas, uma em cada linha."""
+    for cue in cues:
+        assert 1 <= len(cue.speakers) <= 2
+        if len(cue.speakers) == 2:
+            dash = dialogue_dash(language)
+            assert dash is not None
+            assert len(cue.lines) == 2
+            assert cue.speakers[0] != cue.speakers[1]
+            assert all(line.startswith(dash) for line in cue.lines)
+
+
+def speech_by_person(cues: list[Cue]) -> list[tuple[int, str]]:
+    """O que cada pessoa diz, em ordem, sem travessões nem espaços."""
+    parts = [
+        (speaker, without_dash(line))
+        for cue in cues
+        for speaker, line in (
+            zip(cue.speakers, cue.lines, strict=True)
+            if len(cue.speakers) > 1
+            else ((cue.speakers[0], line) for line in cue.lines)
+        )
+    ]
+    return [
+        (speaker, same_marks("".join(text for _, text in group)))
+        for speaker, group in groupby(parts, key=lambda part: part[0])
+    ]
+
+
+def spoken_by_person(transcript: Transcript) -> list[tuple[int | None, str]]:
+    return [
+        (speaker, same_marks("".join(word.text for word in group)))
+        for speaker, group in groupby(transcript.words, key=lambda word: word.speaker)
+    ]
+
+
+@settings(max_examples=300, deadline=None)
+@given(talk_segments, subtitle_rules(), speaker_numbers, st.sampled_from(["pt", "en", "ko"]))
+def test_speaker_cue_invariants(
+    segments: list[list[RawWord]], rules: SubtitleRules, numbers: list[int], language: str
+) -> None:
+    transcript = with_random_speakers(make_transcript(segments, language), numbers)
+    cues = build_cues(transcript, rules)
+    applied = rules_for_language(rules, language)
+    check_speaker_blocks(cues, language)
+    # Todas as palavras aparecem, na mesma ordem e com a pessoa que as disse.
+    assert speech_by_person(cues) == spoken_by_person(transcript)
+    assert [cue.index for cue in cues] == list(range(1, len(cues) + 1))
+    starts = {word.start for word in transcript.words}
+    for cue in cues:
+        assert 1 <= len(cue.lines) <= rules.max_lines
+        assert cue.start in starts
+        for line in cue.lines:
+            assert len(line) <= applied.max_chars_per_line or " " not in line
+        if len(cue.speakers) == 2:
+            assert cue.end - cue.start <= rules.max_duration + 1e-9
+    for cue, following in zip(cues, cues[1:], strict=False):
+        assert cue.start < cue.end <= following.start
+
+
 # --- Idiomas sem espaços entre as palavras ----------------------------------------------
 
 KANJI_AND_KANA = (
@@ -208,6 +305,25 @@ def test_unspaced_cue_invariants(
         check_unspaced_lines(cue.lines, applied.max_chars_per_line)
     if cues:
         assert cues[0].start == transcript.words[0].start
+    for cue, following in zip(cues, cues[1:], strict=False):
+        assert cue.start < cue.end <= following.start
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(unspaced_segment, max_size=6), subtitle_rules(), speaker_numbers, unspaced_language)
+def test_unspaced_speaker_cue_invariants(
+    segments: list[list[RawWord]], rules: SubtitleRules, numbers: list[int], language: str
+) -> None:
+    transcript = with_random_speakers(make_transcript(segments, language), numbers)
+    cues = build_cues(transcript, rules)
+    applied = rules_for_language(rules, language)
+    check_speaker_blocks(cues, language)
+    assert speech_by_person(cues) == spoken_by_person(transcript)
+    assert [cue.index for cue in cues] == list(range(1, len(cues) + 1))
+    for cue in cues:
+        assert 1 <= len(cue.lines) <= rules.max_lines
+        if len(cue.speakers) == 2:
+            assert all(display_width(line) <= applied.max_chars_per_line for line in cue.lines)
     for cue, following in zip(cues, cues[1:], strict=False):
         assert cue.start < cue.end <= following.start
 

@@ -32,13 +32,17 @@ class ModelsOverview:
     folder: Path
 
     def missing_for(
-        self, precision: Precision | None, translation: TranslationQuality | None = None
+        self,
+        precision: Precision | None,
+        translation: TranslationQuality | None = None,
+        speakers: bool = False,
     ) -> tuple[AiModel, ...]:
         """O que falta baixar para processar nesta precisão (o Demucs serve a todas).
 
-        `translation` acrescenta o modelo de tradução; `precision` None olha só para ele.
+        `translation` acrescenta o modelo de tradução, e `speakers`, os das falas por pessoa;
+        `precision` None olha só para eles.
         """
-        engines = model_engines(precision, translation)
+        engines = model_engines(precision, translation, speakers)
         return missing_models(self.statuses, engines, precision, translation)
 
 
@@ -47,23 +51,26 @@ def required_engines(
     transcriber: str = config.DEFAULT_TRANSCRIBER,
     subtitles: bool = True,
     translator: str | None = None,
+    diarizer: str | None = None,
 ) -> tuple[str, ...]:
     """Motores que vão rodar: a separação sempre, a transcrição só com legenda.
 
-    `translator` é o motor de tradução, ou None se a legenda não será traduzida.
+    `translator` é o motor de tradução, ou None se a legenda não será traduzida; `diarizer`, o
+    das falas por pessoa, ou None se elas não serão separadas.
     """
-    engines = (separator, transcriber) if subtitles else (separator,)
-    return engines if translator is None else (*engines, translator)
+    optional = (transcriber if subtitles else None, translator, diarizer)
+    return (separator, *(engine for engine in optional if engine is not None))
 
 
 def model_engines(
-    precision: Precision | None, translation: TranslationQuality | None
+    precision: Precision | None, translation: TranslationQuality | None, speakers: bool = False
 ) -> tuple[str, ...]:
-    """Motores padrão de um trabalho nesta precisão, com ou sem tradução; ou só a tradução."""
+    """Motores padrão de um trabalho nesta precisão; sem precisão, só os opcionais pedidos."""
     translator = config.DEFAULT_TRANSLATOR if translation is not None else None
+    diarizer = config.DEFAULT_DIARIZER if speakers else None
     if precision is not None:
-        return required_engines(translator=translator)
-    return () if translator is None else (translator,)
+        return required_engines(translator=translator, diarizer=diarizer)
+    return tuple(engine for engine in (translator, diarizer) if engine is not None)
 
 
 def missing_models(
@@ -83,6 +90,11 @@ def missing_models(
     )
 
 
+def speaker_models_bytes() -> int:
+    """Tamanho do download das falas por pessoa."""
+    return config.NEMOTRON_PIN.size + config.CAMPPLUS_PIN.size
+
+
 def model_usage(model: AiModel) -> str:
     """Para que o modelo serve, em português."""
     if model.translation is not None:
@@ -90,6 +102,8 @@ def model_usage(model: AiModel) -> str:
         natural = model.translation is TranslationQuality.NATURAL
         usage = f"Tradução {config.TRANSLATION_QUALITY_LABELS[model.translation]} das legendas"
         return f"{usage} (exige GPU com ≥ {required:.0f} GB)" if natural else usage
+    if model.engine == config.DEFAULT_DIARIZER:
+        return "Falas separadas por pessoa"
     if model.precision is None:
         return "Separação da voz (todas as precisões)"
     return f"Transcrição na precisão {config.PRECISION_LABELS[model.precision]}"
@@ -120,12 +134,14 @@ class ModelManager:
         on_progress: DownloadCallback,
         cancel: CancelToken,
         translation: TranslationQuality | None = None,
+        speakers: bool = False,
     ) -> tuple[AiModel, ...]:
         """Baixa o que falta para processar nesta precisão; devolve o que foi baixado.
 
-        `translation` acrescenta o modelo de tradução; `precision` None baixa só ele.
+        `translation` acrescenta o modelo de tradução, e `speakers`, os das falas por pessoa;
+        `precision` None baixa só eles.
         """
-        missing = self.overview().missing_for(precision, translation)
+        missing = self.overview().missing_for(precision, translation, speakers)
         run_download_models(self._store, missing, on_progress, cancel)
         return missing
 

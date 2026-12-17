@@ -1,9 +1,10 @@
 """Diálogo "Modelos…": o que está baixado, download antecipado e exclusão."""
 
 from collections.abc import Callable
+from enum import Enum, auto
 from typing import Protocol, TypeAlias
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from separador import config
 from separador.errors import SeparadorError
 from separador.formatting import format_bytes
 from separador.gui.models_controller import ModelsController
@@ -34,14 +36,21 @@ LOADING = "Consultando os modelos…"
 STARTING = "Verificando a conexão…"
 READY_OFFLINE = "Pronto: esta precisão já funciona sem internet."
 TRANSLATION_READY_OFFLINE = "Pronto: esta tradução já funciona sem internet."
+SPEAKERS_READY_OFFLINE = "Pronto: separar as falas por pessoa já funciona sem internet."
 DELETED = "Modelos apagados. Eles serão baixados de novo quando forem necessários."
 DOWNLOAD_CANCELLED = "Download cancelado. Ele continua de onde parou na próxima vez."
 PROGRESS_STEPS = 1000
 BUTTON_HEIGHT = 34
 
 
-# O que cada botão baixa: os modelos de uma precisão ou um modelo de tradução.
-Choice: TypeAlias = Precision | TranslationQuality
+class Extra(Enum):
+    """Função opcional com modelos próprios."""
+
+    SPEAKERS = auto()
+
+
+# O que cada botão baixa: os modelos de uma precisão, de uma tradução ou de uma função.
+Choice: TypeAlias = Precision | TranslationQuality | Extra
 
 
 class ModelsDialogPrompts(Protocol):
@@ -59,10 +68,13 @@ class ModelsDialog(QDialog):
         prompts: ModelsDialogPrompts,
         show_error: Callable[[QWidget, SeparadorError], None],
         parent: QWidget | None = None,
+        speakers: bool = False,
     ) -> None:
+        """`speakers` mostra também os modelos das falas por pessoa (a opção está ligada)."""
         super().__init__(parent)
         self._prompts = prompts
         self._show_error = show_error
+        self._speakers = speakers
         self._overview: ModelsOverview | None = None
         self._close_when_idle = False
         self.controller = ModelsController(manager, self)
@@ -134,6 +146,8 @@ class ModelsDialog(QDialog):
         first_time = self._overview is None
         self._overview = overview
         for status in overview.statuses:
+            if status.model.engine == config.DEFAULT_DIARIZER and not self._speakers:
+                continue
             if status.model not in self.status_labels:
                 self._add_row(status.model)
             label = self.status_labels[status.model]
@@ -143,7 +157,15 @@ class ModelsDialog(QDialog):
         self.folder_label.setText(wrappable_path(overview.folder))
         self._refresh_buttons()
         if first_time:
-            self.adjustSize()  # as linhas chegaram depois de a janela ter tamanho
+            # As linhas chegaram depois de a janela ter tamanho, e o estilo delas (que muda a
+            # altura do texto) só vale quando o Qt voltar a processar os eventos.
+            QTimer.singleShot(0, self, self._fit_to_content)
+
+    def _fit_to_content(self) -> None:
+        """Altura para todas as linhas; o adjustSize corta o texto se a tela for baixa."""
+        layout = self.layout()
+        assert layout is not None
+        self.resize(self.width(), layout.totalHeightForWidth(self.width()))
 
     def _add_row(self, model: AiModel) -> None:
         row = self.grid.rowCount()
@@ -158,9 +180,9 @@ class ModelsDialog(QDialog):
         self.grid.addLayout(names, row, 0)
         self.grid.addWidget(status, row, 1, Qt.AlignmentFlag.AlignVCenter)
         self.status_labels[model] = status
-        choice = model.precision or model.translation
-        if choice is None:
-            return  # o Demucs vem junto com qualquer precisão
+        choice = _choice_of(model)
+        if choice is None or choice in self.download_buttons:
+            return  # já vem junto com outro modelo da lista
         button = QPushButton(DOWNLOAD_LABEL)
         button.setAutoDefault(False)
         button.setMinimumHeight(BUTTON_HEIGHT)
@@ -183,8 +205,11 @@ class ModelsDialog(QDialog):
 
     def _download(self, choice: Choice) -> None:
         self.progress_bar.setValue(0)
-        translating = isinstance(choice, TranslationQuality)
-        self._ready_message = TRANSLATION_READY_OFFLINE if translating else READY_OFFLINE
+        self._ready_message = READY_OFFLINE
+        if isinstance(choice, TranslationQuality):
+            self._ready_message = TRANSLATION_READY_OFFLINE
+        elif isinstance(choice, Extra):
+            self._ready_message = SPEAKERS_READY_OFFLINE
         self.controller.download(*_request(choice))
         self._show_message(STARTING)
 
@@ -238,6 +263,17 @@ class ModelsDialog(QDialog):
         super().reject()
 
 
-def _request(choice: Choice) -> tuple[Precision | None, TranslationQuality | None]:
-    """A escolha do botão nos parâmetros de download: (precisão, tradução)."""
-    return (None, choice) if isinstance(choice, TranslationQuality) else (choice, None)
+def _choice_of(model: AiModel) -> Choice | None:
+    """O que o botão do modelo baixa; None para o Demucs, que vem com qualquer precisão."""
+    if model.engine == config.DEFAULT_DIARIZER:
+        return Extra.SPEAKERS
+    return model.precision or model.translation
+
+
+def _request(choice: Choice) -> tuple[Precision | None, TranslationQuality | None, bool]:
+    """A escolha do botão nos parâmetros de download: (precisão, tradução, falas por pessoa)."""
+    if isinstance(choice, Extra):
+        return None, None, True
+    if isinstance(choice, TranslationQuality):
+        return None, choice, False
+    return choice, None, False

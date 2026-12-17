@@ -98,6 +98,21 @@ Hy-MT3 (modelos de tradução 1.8B e 7B, em GGUF Q4_K_M)
     Os modelos não vêm incluídos e não são modificados: são baixados do Hugging Face
     (tencent/Hy-MT3-1.8B-GGUF e tencent/Hy-MT3-7B-GGUF) quando a tradução é usada.
 
+Nemotron-3-Diarization (modelo que diz quando cada pessoa fala, em ONNX)
+    Licença: OpenMDW-1.1. Copyright (c) NVIDIA Corporation.
+    https://openmdw.ai/license/1-1/
+    Convertido para ONNX pela onnx-community. Não vem incluído e não é modificado: é
+    baixado do Hugging Face (onnx-community/Nemotron-3-Diarization-ONNX) quando as falas
+    são separadas por pessoa. A memória de falantes usada com ele
+    (separador\engines\diarizers\speaker_cache.py) segue o algoritmo do NVIDIA NeMo
+    (Apache-2.0, https://github.com/NVIDIA-NeMo/NeMo).
+
+CAM++ (modelo que compara as vozes, em ONNX)
+    Licença: Apache-2.0. Copyright (c) 3D-Speaker Team, Alibaba Group.
+    https://github.com/modelscope/3D-Speaker
+    Não vem incluído e não é modificado: é baixado do Hugging Face
+    (csukuangfj/speaker-embedding-models) quando as falas são separadas por pessoa.
+
 NVIDIA cuBLAS 12 (pacote nvidia-cublas-cu12; pasta _internal\nvidia\cublas\bin)
     Licença: NVIDIA (proprietária), que permite redistribuir estas bibliotecas
     junto com aplicativos. https://docs.nvidia.com/cuda/eula/

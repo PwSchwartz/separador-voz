@@ -201,6 +201,13 @@ def test_cue_single_line_text() -> None:
     assert Cue(index=3, start=1.0, end=2.0, lines=("só",)).text == "só"
 
 
+def test_cue_speakers() -> None:
+    assert Cue(1, 0.0, 2.0, ("uma", "pessoa"), (4,)).speakers == (4,)
+    assert Cue(1, 0.0, 2.0, ("- Oi.", "- Olá."), (1, 2)).speakers == (1, 2)
+    with pytest.raises(InvalidDataError, match="uma linha para cada pessoa"):
+        Cue(1, 0.0, 2.0, ("- Oi.",), (1, 2))
+
+
 @pytest.mark.parametrize(
     ("index", "start", "end", "lines"),
     [

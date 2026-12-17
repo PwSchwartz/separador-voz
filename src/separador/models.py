@@ -43,6 +43,7 @@ class StepName(StrEnum):
     EXTRACT_AUDIO = auto()
     SEPARATE = auto()
     TRANSCRIBE = auto()
+    DIARIZE = auto()
     BUILD_SUBTITLES = auto()
     TRANSLATE = auto()
     EXPORT = auto()
@@ -132,12 +133,16 @@ class MediaInfo:
 
 @dataclass(frozen=True, slots=True)
 class Word:
-    """Palavra transcrita, com tempos e confiança."""
+    """Palavra transcrita, com tempos e confiança.
+
+    `speaker` é o número de quem fala (a partir de 1), ou None se isso não foi investigado.
+    """
 
     text: str
     start: float
     end: float
     probability: float
+    speaker: int | None = None
 
     def __post_init__(self) -> None:
         _validate_time_range(self.start, self.end, "Palavra")
@@ -186,12 +191,17 @@ class Transcript:
 
 @dataclass(frozen=True, slots=True)
 class Cue:
-    """Bloco de legenda (uma entrada do .srt)."""
+    """Bloco de legenda (uma entrada do .srt).
+
+    `speakers` diz quem fala: uma pessoa pelo bloco todo, ou uma por linha nos blocos de
+    diálogo. Fica vazio se isso não foi investigado, e não vai para o .srt.
+    """
 
     index: int
     start: float
     end: float
     lines: tuple[str, ...]
+    speakers: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.index < 1:
@@ -204,6 +214,8 @@ class Cue:
             raise InvalidDataError(
                 f"Legenda: o fim ({self.end}) deve ser posterior ao início ({self.start})."
             )
+        if len(self.speakers) > 1 and len(self.speakers) != len(self.lines):
+            raise InvalidDataError("Legenda: um diálogo precisa de uma linha para cada pessoa.")
 
     @property
     def text(self) -> str:
@@ -344,6 +356,7 @@ class JobConfig:
     outputs: OutputSelection = field(default_factory=OutputSelection)
     subtitle_rules: SubtitleRules = field(default_factory=SubtitleRules)
     glossary: Glossary | None = None  # nomes e termos do jogo
+    split_speakers: bool = False  # separar as falas da legenda por pessoa
     keep_work_files: bool = False  # manter a pasta de trabalho (ou KEEP_WORK_FILES no config)
 
 
@@ -353,7 +366,8 @@ class JobResult:
 
     `device_used` é CUDA só se todos os motores terminaram na GPU; `warnings` traz
     avisos para o usuário, em português (por exemplo, a volta para a CPU), e
-    `step_seconds` o tempo de cada etapa executada.
+    `step_seconds` o tempo de cada etapa executada. `cues` e `translated_cues` são os
+    blocos das legendas gravadas; com a separação por pessoa, dizem quem fala em cada um.
     """
 
     voice_path: Path | None
@@ -367,6 +381,8 @@ class JobResult:
     warnings: tuple[str, ...]
     step_seconds: dict[StepName, float]
     names_corrected: int | None = None  # trocas feitas pelo glossário; None sem glossário
+    cues: tuple[Cue, ...] = ()
+    translated_cues: tuple[Cue, ...] = ()
 
     @property
     def files(self) -> tuple[Path, ...]:
@@ -378,6 +394,11 @@ class JobResult:
             self.translated_subtitle_path,
         )
         return tuple(path for path in paths if path is not None)
+
+    @property
+    def speakers(self) -> tuple[int, ...]:
+        """Os números das pessoas que falam na legenda, em ordem; vazio sem a separação."""
+        return tuple(sorted({speaker for cue in self.cues for speaker in cue.speakers}))
 
 
 @dataclass(frozen=True, slots=True)

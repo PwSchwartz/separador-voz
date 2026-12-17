@@ -16,9 +16,10 @@ import pytest
 
 from separador import config, pipeline
 from separador.cancellation import CancelToken
-from separador.engines.base import Separator, Transcriber, Translator
-from separador.engines.registry import separators, transcribers, translators
+from separador.engines.base import Diarizer, Separator, Transcriber, Translator
+from separador.engines.registry import diarizers, separators, transcribers, translators
 from separador.errors import (
+    DiarizationError,
     InvalidInputError,
     ModelDownloadError,
     ProcessingCancelled,
@@ -50,19 +51,23 @@ from separador.models import (
 )
 from separador.pipeline import Pipeline, ProgressTracker, StepFunctions, step_weights
 from separador.steps.build_subtitles import run_build_subtitles
+from separador.steps.diarize import run_diarization
 from separador.steps.export import run_export
 from separador.steps.separate import run_separation
 from separador.steps.transcribe import run_transcription
 from separador.steps.translate import run_translation
 from separador.subtitles.srt import read_srt
 from tests.fakes import (
+    CAMPPLUS,
     DEMUCS,
     FALLBACK_REASON,
     HY_MT_LARGE,
     HY_MT_SMALL,
     LARGE,
     MEDIUM,
+    NEMOTRON,
     SMALL,
+    FakeDiarizer,
     FakeModelStore,
     FakeSeparator,
     FakeTranscriber,
@@ -102,6 +107,7 @@ class Steps:
             extract_audio=self.extract_audio,
             separate=self.separate,
             transcribe=self.transcribe,
+            diarize=self.diarize,
             build_subtitles=self.build_subtitles,
             translate=self.translate,
             export=self.export,
@@ -162,6 +168,17 @@ class Steps:
             engine, voice, language, precision, device, on_progress, cancel, hotwords
         )
 
+    def diarize(
+        self,
+        engine: Diarizer,
+        voice: Path,
+        transcript: Transcript,
+        on_progress: FractionCallback,
+        cancel: CancelToken,
+    ) -> Transcript:
+        self._enter(StepName.DIARIZE)
+        return run_diarization(engine, voice, transcript, on_progress, cancel)
+
     def build_subtitles(self, transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
         self._enter(StepName.BUILD_SUBTITLES)
         return run_build_subtitles(transcript, rules)
@@ -207,18 +224,25 @@ class Harness:
         transcriber: FakeTranscriber | None = None,
         missing: Sequence[AiModel] = (),
         translator: FakeTranslator | None = None,
+        diarizer: FakeDiarizer | None = None,
     ) -> None:
         self.steps = steps or Steps()
         self.separator = separator or FakeSeparator()
         self.transcriber = transcriber or FakeTranscriber()
         self.translator = translator or FakeTranslator()
-        self.created = {"separator": 0, "transcriber": 0, "translator": 0}
+        self.diarizer = diarizer or FakeDiarizer()
+        self.created = {"separator": 0, "transcriber": 0, "translator": 0, "diarizer": 0}
         number = next(_names)
         separators.register(f"fake-sep-{number}", self._make_separator)
         transcribers.register(f"fake-tr-{number}", self._make_transcriber)
         translators.register(f"fake-mt-{number}", self._make_translator)
+        diarizers.register(f"fake-dia-{number}", self._make_diarizer)
         names = (f"fake-sep-{number}", f"fake-tr-{number}")
-        engines = {DEMUCS.engine: names[0], SMALL.engine: names[1]}
+        engines = {
+            DEMUCS.engine: names[0],
+            SMALL.engine: names[1],
+            NEMOTRON.engine: f"fake-dia-{number}",
+        }
         # Os modelos que faltam são dos motores deste pipeline.
         self.missing = tuple(
             dataclasses.replace(model, engine=engines.get(model.engine, f"fake-mt-{number}"))
@@ -230,6 +254,7 @@ class Harness:
             steps=self.steps.functions(),
             store=self.store,
             translator=f"fake-mt-{number}",
+            diarizer=f"fake-dia-{number}",
         )
         self.events: list[ProgressEvent] = []
         self.cancel = CancelToken()
@@ -245,6 +270,10 @@ class Harness:
     def _make_translator(self) -> Translator:
         self.created["translator"] += 1
         return self.translator
+
+    def _make_diarizer(self) -> Diarizer:
+        self.created["diarizer"] += 1
+        return self.diarizer
 
     def run(self, job: JobConfig) -> JobResult:
         return self.pipeline.run(job, self.events.append, self.cancel)
@@ -636,6 +665,107 @@ def test_cancelling_the_translation_cancels_the_job(video: Path) -> None:
     assert StepName.EXPORT not in harness.steps.calls
 
 
+# --- Falas por pessoa -------------------------------------------------------------------
+
+SPEAKER_STEPS = [*ALL_STEPS[:3], StepName.DIARIZE, *ALL_STEPS[3:]]
+TALK = "Hello Garret, come here! What do you want?"
+
+
+def speakers_harness(**options: Any) -> Harness:
+    """Duas pessoas: a primeira diz as quatro primeiras palavras."""
+    transcriber = FakeTranscriber(text=TALK)
+    return Harness(transcriber=transcriber, diarizer=FakeDiarizer(1, 1, 1, 1, 2), **options)
+
+
+def test_speakers_split_the_subtitle(video: Path) -> None:
+    harness = speakers_harness()
+    result = harness.run(make_job(video, split_speakers=True, source_language="en"))
+    assert harness.steps.calls == SPEAKER_STEPS
+    assert list(result.step_seconds) == SPEAKER_STEPS
+    assert_overall_monotonic(harness.events)
+    assert "Separando as falas por pessoa…" in {event.message for event in harness.events}
+    # O motor ouve a voz já separada.
+    [(audio, _)] = harness.diarizer.requests
+    assert audio.name == config.OUTPUT_VOICE
+    assert [(cue.text, cue.speakers) for cue in result.cues] == [
+        ("Hello Garret, come here!", (1,)),
+        ("What do you want?", (2,)),
+    ]
+    assert result.speakers == (1, 2)
+    assert harness.diarizer.releases == 1
+    # O arquivo tem o formato de sempre, sem quem fala.
+    assert result.subtitle_path is not None
+    on_disk = read_srt(result.subtitle_path)
+    assert [cue.lines for cue in on_disk] == [cue.lines for cue in result.cues]
+    assert all(cue.speakers == () for cue in on_disk)
+
+
+def test_without_the_option_the_diarizer_is_not_created(video: Path) -> None:
+    harness = speakers_harness()
+    result = harness.run(make_job(video))
+    assert harness.created["diarizer"] == 0
+    assert harness.steps.calls == ALL_STEPS
+    assert result.speakers == ()
+    assert [cue.speakers for cue in result.cues] == [()] * len(result.cues)
+
+
+def test_speakers_with_glossary_and_translation(video: Path) -> None:
+    harness = speakers_harness()
+    job = make_job(
+        video, split_speakers=True, source_language="en", target_language="pt", glossary=GLOSSARY
+    )
+    result = harness.run(job)
+    # Os nomes são corrigidos antes, e cada pessoa é traduzida separadamente.
+    [(_, transcript)] = harness.diarizer.requests
+    assert "Geralt," in [word.text.strip() for word in transcript.words]
+    assert harness.translator.texts == ["Hello Geralt, come here!", "What do you want?"]
+    assert [(cue.text, cue.speakers) for cue in result.translated_cues] == [
+        ("[pt] Hello Geralt, come here!", (1,)),
+        ("[pt] What do you want?", (2,)),
+    ]
+    assert result.names_corrected == 1
+
+
+def test_failed_diarization_keeps_the_subtitle(video: Path) -> None:
+    harness = speakers_harness()
+    harness.steps.failures[StepName.DIARIZE] = DiarizationError("Falhou.", "detalhe")
+    result = harness.run(make_job(video, split_speakers=True))
+    assert [path.name for path in result.files] == ["voz.wav", "fundo.wav", "legenda.srt"]
+    assert result.warnings == ("Falhou. A legenda foi gravada sem separar as falas por pessoa.",)
+    assert result.speakers == ()
+    assert harness.diarizer.releases == 1
+
+
+def test_cancelling_the_diarization_cancels_the_job(video: Path) -> None:
+    harness = speakers_harness()
+    harness.steps.failures[StepName.DIARIZE] = ProcessingCancelled("Cancelado.")
+    with pytest.raises(ProcessingCancelled):
+        harness.run(make_job(video, split_speakers=True))
+    assert harness.diarizer.releases == 1
+    assert StepName.EXPORT not in harness.steps.calls
+
+
+def test_speaker_models_are_downloaded_only_with_the_option(video: Path) -> None:
+    harness = speakers_harness(missing=[NEMOTRON, CAMPPLUS])
+    harness.run(make_job(video))
+    assert harness.store.downloads == []
+    harness.run(make_job(video, split_speakers=True))
+    assert [model.name for model in harness.store.downloads] == [NEMOTRON.name, CAMPPLUS.name]
+
+
+def test_speakers_need_the_subtitles(video: Path) -> None:
+    harness = speakers_harness()
+    outputs = OutputSelection(voice=True, background=True, subtitles=False)
+    with pytest.raises(InvalidInputError, match="marque também a legenda"):
+        harness.run(make_job(video, split_speakers=True, outputs=outputs))
+    assert harness.steps.calls == []
+
+
+def test_speakers_use_the_cpu_without_changing_the_device_shown(video: Path) -> None:
+    result = speakers_harness().run(make_job(video, split_speakers=True))
+    assert result.device_used is Device.CUDA
+
+
 # --- Progresso -------------------------------------------------------------------------
 
 
@@ -850,7 +980,7 @@ def test_engines_are_kept_between_jobs_and_released_after_each_step(video: Path)
     harness = Harness()
     harness.run(make_job(video))
     harness.run(make_job(video))
-    assert harness.created == {"separator": 1, "transcriber": 1, "translator": 0}
+    assert harness.created == {"separator": 1, "transcriber": 1, "translator": 0, "diarizer": 0}
     assert harness.separator.calls == 2
     assert harness.separator.releases == 2
     assert harness.transcriber.releases == 2

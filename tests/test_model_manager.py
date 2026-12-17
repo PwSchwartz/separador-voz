@@ -5,12 +5,13 @@ import pytest
 from separador import config
 from separador.cancellation import CancelToken
 from separador.errors import ModelDownloadError, ProcessingCancelled
-from separador.formatting import BYTES_PER_MB
+from separador.formatting import BYTES_PER_MB, format_bytes
 from separador.model_manager import (
     ModelManager,
     missing_models,
     model_usage,
     required_engines,
+    speaker_models_bytes,
     status_text,
 )
 from separador.models import (
@@ -22,11 +23,13 @@ from separador.models import (
 )
 from separador.steps.download_models import download_message, run_download_models
 from tests.fakes import (
+    CAMPPLUS,
     DEMUCS,
     HY_MT_LARGE,
     HY_MT_SMALL,
     LARGE,
     MEDIUM,
+    NEMOTRON,
     SMALL,
     FakeModelStore,
 )
@@ -103,7 +106,7 @@ def test_download_message() -> None:
 
 def test_overview() -> None:
     overview = ModelManager(FakeModelStore([DEMUCS, SMALL])).overview()
-    assert [status.installed for status in overview.statuses] == [True, True, *[False] * 4]
+    assert [status.installed for status in overview.statuses] == [True, True, *[False] * 6]
     assert overview.disk_bytes == (84 + 484) * BYTES_PER_MB
     assert overview.folder == config.MODELS_DIR
     assert overview.missing_for(Precision.FAST) == ()
@@ -111,6 +114,8 @@ def test_overview() -> None:
     assert overview.missing_for(Precision.FAST, TranslationQuality.STANDARD) == (HY_MT_SMALL,)
     assert overview.missing_for(None, TranslationQuality.NATURAL) == (HY_MT_LARGE,)
     assert overview.missing_for(None) == ()
+    assert overview.missing_for(Precision.FAST, speakers=True) == (NEMOTRON, CAMPPLUS)
+    assert overview.missing_for(None, speakers=True) == (NEMOTRON, CAMPPLUS)
 
 
 def test_download_brings_everything_the_precision_needs() -> None:
@@ -127,6 +132,20 @@ def test_download_of_a_translation_model_alone() -> None:
     downloaded = ModelManager(store).download(None, lambda event: None, CancelToken(), quality)
     assert downloaded == (HY_MT_SMALL,)
     assert store.downloads == [HY_MT_SMALL]
+
+
+def test_speaker_models_are_downloaded_only_on_request() -> None:
+    store = FakeModelStore()
+    manager = ModelManager(store)
+    manager.download(Precision.FAST, lambda event: None, CancelToken())
+    assert store.downloads == [DEMUCS, SMALL]
+    downloaded = manager.download(None, lambda event: None, CancelToken(), speakers=True)
+    assert downloaded == (NEMOTRON, CAMPPLUS)
+    assert store.downloads == [DEMUCS, SMALL, NEMOTRON, CAMPPLUS]
+
+
+def test_size_of_the_speaker_models() -> None:
+    assert format_bytes(speaker_models_bytes()) == "427 MB"
 
 
 def test_offline_download() -> None:
@@ -150,4 +169,5 @@ def test_texts() -> None:
     assert model_usage(DEMUCS) == "Separação da voz (todas as precisões)"
     assert model_usage(LARGE) == "Transcrição na precisão máxima"
     assert model_usage(HY_MT_SMALL) == "Tradução padrão das legendas"
+    assert model_usage(NEMOTRON) == model_usage(CAMPPLUS) == "Falas separadas por pessoa"
     assert model_usage(HY_MT_LARGE) == "Tradução natural das legendas (exige GPU com ≥ 7 GB)"

@@ -6,7 +6,7 @@ Fluxo de um trabalho (Pipeline.run):
 3. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
 4. escolha do dispositivo (uma vez), avisada no progresso;
 5. extrair → separar → (se a legenda foi marcada) transcrever → (com glossário) corrigir os
-   nomes → montar → (se pedido) traduzir → exportar;
+   nomes → (se pedido) descobrir quem diz cada fala → montar → (se pedido) traduzir → exportar;
 6. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
 """
 
@@ -20,10 +20,17 @@ from typing import Protocol, TypeAlias, TypeVar
 
 from separador import config, workspace
 from separador.cancellation import CancelToken
-from separador.engines.base import ModelStore, Separator, Transcriber, Translator
+from separador.engines.base import Diarizer, ModelStore, Separator, Transcriber, Translator
 from separador.engines.defaults import create_model_store, register_default_engines
-from separador.engines.registry import EngineRegistry, separators, transcribers, translators
+from separador.engines.registry import (
+    EngineRegistry,
+    diarizers,
+    separators,
+    transcribers,
+    translators,
+)
 from separador.errors import (
+    DiarizationError,
     InvalidInputError,
     ProcessingCancelled,
     SeparadorError,
@@ -66,6 +73,7 @@ from separador.models import (
 )
 from separador.steps.build_subtitles import run_build_subtitles
 from separador.steps.correct_names import run_correct_names
+from separador.steps.diarize import run_diarization
 from separador.steps.download_models import download_message, run_download_models
 from separador.steps.export import run_export
 from separador.steps.extract_audio import run_extract_audio, validate_input
@@ -82,12 +90,14 @@ _REPORTED = {REPORTED_TO_CALLER: True}
 
 T = TypeVar("T")
 Engine: TypeAlias = Separator | Transcriber | Translator
+"""Motores que podem usar a GPU."""
 
 STEP_MESSAGES: dict[StepName, str] = {
     StepName.DOWNLOAD_MODELS: "Baixando os modelos de IA…",
     StepName.EXTRACT_AUDIO: "Extraindo o áudio…",
     StepName.SEPARATE: "Separando a voz…",
     StepName.TRANSCRIBE: "Transcrevendo…",
+    StepName.DIARIZE: "Separando as falas por pessoa…",
     StepName.BUILD_SUBTITLES: "Montando as legendas…",
     StepName.TRANSLATE: "Traduzindo a legenda…",
     StepName.EXPORT: "Gravando os arquivos…",
@@ -102,6 +112,8 @@ DONE_MESSAGE = "Concluído."
 UNEXPECTED_ERROR_MESSAGE = "Ocorreu um erro inesperado. Veja o arquivo de log."
 UNKNOWN_TARGET_MESSAGE = "Idioma de tradução não disponível: {language}. Use um destes: {options}."
 TRANSLATION_WITHOUT_SUBTITLES_MESSAGE = "Para traduzir, marque também a legenda."
+SPEAKERS_WITHOUT_SUBTITLES_MESSAGE = "Para separar as falas por pessoa, marque também a legenda."
+SPEAKERS_FAILED_WARNING = "{error} A legenda foi gravada sem separar as falas por pessoa."
 SAME_LANGUAGE_WARNING = "A legenda já está em {language}; a tradução foi pulada."
 UNTRANSLATED_WARNING = "Não foi possível traduzir {count} frase(s), que ficaram no idioma original."
 TRANSLATION_FAILED_WARNING = (
@@ -132,6 +144,7 @@ TranscribeStep = Callable[
     Transcript,
 ]
 CorrectNamesStep = Callable[[Transcript, Glossary], Transcript]
+DiarizeStep = Callable[[Diarizer, Path, Transcript, FractionCallback, CancelToken], Transcript]
 BuildStep = Callable[[Transcript, SubtitleRules], list[Cue]]
 TranslationDeviceChooser = Callable[[Device, TranslationQuality], DeviceDecision]
 NaturalTranslationCheck = Callable[[Device], str | None]
@@ -192,6 +205,7 @@ class StepFunctions:
     separate: SeparateStep = run_separation
     transcribe: TranscribeStep = run_transcription
     correct_names: CorrectNamesStep = run_correct_names
+    diarize: DiarizeStep = run_diarization
     build_subtitles: BuildStep = run_build_subtitles
     translate: TranslateStep = run_translation
     export: ExportStep = run_export
@@ -201,16 +215,22 @@ class StepFunctions:
 
 
 def planned_steps(
-    outputs: OutputSelection, download: bool = False, translate: bool = False
+    outputs: OutputSelection,
+    download: bool = False,
+    translate: bool = False,
+    split_speakers: bool = False,
 ) -> tuple[StepName, ...]:
     """Etapas que vão rodar. A separação roda sempre: a transcrição usa a voz isolada.
 
-    `download` diz se falta algum modelo no disco, e `translate`, se a legenda será traduzida.
+    `download` diz se falta algum modelo no disco; `translate`, se a legenda será traduzida; e
+    `split_speakers`, se as falas dela serão separadas por pessoa.
     """
     steps = [StepName.DOWNLOAD_MODELS] if download else []
     steps += [StepName.EXTRACT_AUDIO, StepName.SEPARATE]
     if outputs.subtitles:
-        steps += [StepName.TRANSCRIBE, StepName.BUILD_SUBTITLES]
+        steps += [StepName.TRANSCRIBE]
+        steps += [StepName.DIARIZE] if split_speakers else []
+        steps += [StepName.BUILD_SUBTITLES]
         steps += [StepName.TRANSLATE] if translate else []
     return (*steps, StepName.EXPORT)
 
@@ -276,16 +296,21 @@ class ProgressTracker:
 class _Engines:
     """Cria cada motor só quando ele é usado e mantém a instância entre trabalhos."""
 
-    def __init__(self, separator_name: str, transcriber_name: str, translator_name: str) -> None:
+    def __init__(
+        self, separator_name: str, transcriber_name: str, translator_name: str, diarizer_name: str
+    ) -> None:
         _require(separators, separator_name, "separação")
         _require(transcribers, transcriber_name, "transcrição")
         _require(translators, translator_name, "tradução")
+        _require(diarizers, diarizer_name, "falas por pessoa")
         self._separator_name = separator_name
         self._transcriber_name = transcriber_name
         self._translator_name = translator_name
+        self._diarizer_name = diarizer_name
         self._separator: Separator | None = None
         self._transcriber: Transcriber | None = None
         self._translator: Translator | None = None
+        self._diarizer: Diarizer | None = None
 
     def separator(self) -> Separator:
         if self._separator is None:
@@ -301,6 +326,11 @@ class _Engines:
         if self._translator is None:
             self._translator = translators.create(self._translator_name)
         return self._translator
+
+    def diarizer(self) -> Diarizer:
+        if self._diarizer is None:
+            self._diarizer = diarizers.create(self._diarizer_name)
+        return self._diarizer
 
 
 def _require(registry: EngineRegistry[T], name: str, kind: str) -> None:
@@ -335,11 +365,13 @@ class Pipeline:
         steps: StepFunctions | None = None,
         store: ModelStore | None = None,
         translator: str = config.DEFAULT_TRANSLATOR,
+        diarizer: str = config.DEFAULT_DIARIZER,
     ) -> None:
         register_default_engines()
-        self._engines = _Engines(separator, transcriber, translator)
+        self._engines = _Engines(separator, transcriber, translator, diarizer)
         self._engine_names = (separator, transcriber)
         self._translator_name = translator
+        self._diarizer_name = diarizer
         self._store = store or create_model_store()
         self._steps = steps or StepFunctions()
 
@@ -395,6 +427,7 @@ class Pipeline:
             *self._engine_names,
             subtitles=job.outputs.subtitles,
             translator=self._translator_name if translating else None,
+            diarizer=self._diarizer_name if job.split_speakers else None,
         )
         quality = job.translation_quality if translating else None
         return missing_models(self._store.status(), engines, job.precision, quality)
@@ -429,6 +462,8 @@ def validate_job(job: JobConfig) -> None:
         validate_target_language(job.target_language)
         if not job.outputs.subtitles:
             raise InvalidInputError(TRANSLATION_WITHOUT_SUBTITLES_MESSAGE)
+    if job.split_speakers and not job.outputs.subtitles:
+        raise InvalidInputError(SPEAKERS_WITHOUT_SUBTITLES_MESSAGE)
 
 
 def validate_target_language(language: str) -> None:
@@ -476,7 +511,10 @@ class _JobRun:
         self._missing = tuple(missing)
         self._tracker = ProgressTracker(
             planned_steps(
-                job.outputs, download=bool(missing), translate=job.target_language is not None
+                job.outputs,
+                download=bool(missing),
+                translate=job.target_language is not None,
+                split_speakers=job.split_speakers,
             ),
             on_progress,
             sum(model.size_mb for model in missing),
@@ -514,7 +552,10 @@ class _JobRun:
         cues: list[Cue] | None = None
         translated: Sequence[Cue] | None = None
         if job.outputs.subtitles:
-            transcript = spoken = self._transcribe(separation.voice_path, device)
+            transcript = self._transcribe(separation.voice_path, device)
+            if job.split_speakers:
+                transcript = self._with_speakers(transcript, separation.voice_path)
+            spoken = transcript
             cues = self._timed(
                 StepName.BUILD_SUBTITLES,
                 lambda _: self._steps.build_subtitles(spoken, job.subtitle_rules),
@@ -540,6 +581,8 @@ class _JobRun:
             warnings=tuple(self._warnings),
             step_seconds=dict(self._seconds),
             names_corrected=self._names_corrected,
+            cues=tuple(cues or ()),
+            translated_cues=tuple(translated or ()),
         )
         log_summary(result)
         return result
@@ -595,6 +638,27 @@ class _JobRun:
         result = self._steps.correct_names(transcript, self._job.glossary)
         self._names_corrected = len(result.corrections)
         return result
+
+    def _with_speakers(self, transcript: Transcript, voice: Path) -> Transcript:
+        """A transcrição com quem diz cada palavra; se não der, a mesma, com um aviso.
+
+        Vem depois dos nomes, que podem juntar ou dividir palavras. Este motor usa sempre a
+        CPU, por isso não conta no dispositivo mostrado no resultado.
+        """
+        engine = self._engines.diarizer()
+        try:
+            return self._timed(
+                StepName.DIARIZE,
+                lambda progress: self._steps.diarize(
+                    engine, voice, transcript, progress, self._cancel
+                ),
+            )
+        except DiarizationError as error:
+            logger.error("Falha ao separar as falas: %s", error, extra=_REPORTED)
+            self._warnings.append(SPEAKERS_FAILED_WARNING.format(error=error.user_message))
+            return transcript
+        finally:
+            _release_if_configured(engine)
 
     def _translate(self, cues: Sequence[Cue], source: str, target: str) -> Sequence[Cue] | None:
         """Legenda traduzida, ou None se a fala já está no idioma pedido ou a tradução falhou.
@@ -664,7 +728,7 @@ class _JobRun:
         return Device.CUDA
 
 
-def _release_if_configured(engine: Engine) -> None:
+def _release_if_configured(engine: Engine | Diarizer) -> None:
     if config.RELEASE_MODELS_BETWEEN_STEPS:
         engine.release()
 
@@ -684,5 +748,7 @@ def log_summary(result: JobResult) -> None:
     )
     if result.names_corrected is not None:
         logger.info("Nomes: %s.", format_corrections(result.names_corrected))
+    if result.speakers:
+        logger.info("Pessoas na legenda: %d.", len(result.speakers))
     for warning in result.warnings:
         logger.warning("Aviso do trabalho: %s", warning, extra=_REPORTED)

@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 3.1.0 (passo 3.3, feito antes do 3.2). **Próximo passo:** 3.2.
+**Versão atual:** 3.2.0 (passo 3.2, parte 2: falas separadas por pessoa). **Próximo passo:** o painel de escolha dos falantes.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -56,11 +56,18 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
   - Com nomes no pedido, o Whisper acerta a grafia deles, mas às vezes pula várias frases. Por isso o motor transcreve duas vezes e da segunda só aproveita os nomes (`engines/transcribers/name_merge.py`); um nome nunca é acrescentado, só substitui. Não trocar por uma passada só.
   - `hotwords` dentro de uma frase acertam mais que uma lista solta; o `initial_prompt` só vale para os primeiros 30 s. Máximo de 40 termos.
   - A correção por semelhança (`glossaries/correction.py`) prefere deixar um erro a trocar uma palavra certa. Não vale em alemão (todo substantivo tem maiúscula), japonês, chinês e coreano; ali só contam as variações cadastradas.
-- **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
+- **Falas por pessoa:** Nemotron-3-Diarization (OpenMDW-1.1) diz quando a pessoa muda e CAM++ (Apache-2.0) compara as vozes; os dois em ONNX, só na CPU (`engines/diarizers/`, sem dependência nova além do onnxruntime). Opção desligada por padrão até ser testada em gameplay real.
+  - A etapa vem depois da transcrição e da correção dos nomes, porque agrupa as palavras do Whisper; ouve o `voz.wav`. Se falhar, a legenda sai sem a separação, com um aviso.
+  - Bloco novo quando muda a pessoa. Bloco com travessão só com duas frases completas, uma por linha, e se uma delas ficaria curta ou rápida demais sozinha (`dialogue_cue`, em `subtitles/builder.py`).
+  - Trocas de até 2 palavras dentro de uma frase são desfeitas (`subtitles/speakers.py`), mas só se a frase tem pontuação final: sem essa condição, os comandos curtos pioraram de 83% para 66%.
+  - Travessão conforme o idioma da legenda (guias da Netflix): "- " em geral, "-" em inglês, alemão e chinês; em japonês, uma pessoa por bloco.
+  - Quem fala fica em `Cue.speakers` e chega em `JobResult.cues` e `translated_cues`, só na memória; o `.srt` não muda.
+- **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`, `NEMOTRON_PIN`, `CAMPPLUS_PIN`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
 - **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano mantém os espaços e as regras gerais, com máximo de 16 caracteres por linha. Ver `subtitles/unspaced.py`.
 
 ### Materiais de teste (fora do repositório)
 - `C:\dev\teste-real\avaliacao_traducao.md`: relatório da avaliação da tradução, base do passo 3.1.
+- `C:\dev\teste-real\avaliacao_diarizacao.md`: relatório da avaliação das falas por pessoa, base do passo 3.2; o gabarito e o protótipo estão em `diarizacao\`.
 - `C:\dev\teste-real\legenda_oficial_en.srt` e `legenda_oficial_ptbr.srt`: legendas oficiais do Tears of Steel; a nossa está em `tears_of_steel_720p\legenda.srt`.
 - `tools/`: scripts que repetem as medições (não entram no app).
 

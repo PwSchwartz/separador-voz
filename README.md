@@ -19,7 +19,8 @@ vídeo ou áudio é enviado para a internet.
 
 - Windows 10 ou 11, de 64 bits.
 - Cerca de 4,5 GB livres para o programa, mais os modelos de IA: de 0,5 a 3 GB, conforme a
-  precisão escolhida, e mais 1,3 GB para traduzir (5,1 GB na tradução natural).
+  precisão escolhida, mais 1,3 GB para traduzir (5,1 GB na tradução natural) e 0,4 GB para
+  separar as falas por pessoa.
 - Internet no primeiro uso, para baixar os modelos. Depois disso, o programa funciona sem ela.
   Para deixar tudo pronto antes, use **Configurações → Modelos…** na janela do programa.
 - GPU NVIDIA opcional, com driver 580 ou mais novo. Sem ela, o programa usa a CPU, o que é
@@ -64,6 +65,22 @@ log mostra cada um. Algumas dicas:
 - Para montar a lista no Excel ou trocar com amigos, use **Importar CSV…** e **Exportar
   CSV…**. As colunas são `termo`, `variacoes` e `traducao`.
 
+## Falas separadas por pessoa
+
+Num diálogo rápido, a legenda pode juntar no mesmo bloco o que duas pessoas disseram. Com
+**Separar falas por pessoa**, no cartão **Legenda**, o programa reconhece as vozes e:
+
+- começa outro bloco quando muda quem fala;
+- junta duas falas no mesmo bloco só quando uma delas, sozinha, ficaria curta ou rápida demais
+  para ler: cada pessoa fica numa linha, com travessão;
+- traduz cada fala separadamente e escreve o travessão como é o costume do idioma da legenda
+  (em japonês, cada pessoa fica sempre no seu bloco).
+
+A opção vem desligada porque baixa mais 427 MB na primeira vez e porque ainda não foi testada em
+gameplay real: música, efeitos na voz e gritos podem confundir o reconhecimento. Ela roda na CPU
+e, num processador recente, acrescenta cerca de 20 segundos para cada 10 minutos de vídeo. Se a
+separação falhar, a legenda é gravada do jeito de sempre, com um aviso.
+
 ## Linha de comando
 
 O instalador oferece adicionar o comando `separador` ao PATH:
@@ -72,6 +89,7 @@ O instalador oferece adicionar o comando `separador` ao PATH:
 separador processar "minha gravação.mkv"
 separador processar "minha gravação.mkv" --traduzir pt
 separador processar "minha gravação.mkv" --traduzir pt --glossario "The Witcher 3"
+separador processar "minha gravação.mkv" --separar-falantes
 separador traduzir legenda.srt --para pt
 separador glossarios
 separador glossarios importar witcher.csv --nome "The Witcher 3"
@@ -79,11 +97,13 @@ separador glossarios exportar "The Witcher 3"
 separador hardware
 separador modelos
 separador modelos baixar --precisao maxima
+separador modelos baixar --precisao maxima --falantes
 separador --ajuda
 ```
 
 `separador modelos` mostra os modelos de IA baixados e o espaço que ocupam; com `baixar`,
-baixa os de uma precisão. Um download interrompido continua de onde parou.
+baixa os de uma precisão e, com `--falantes`, também os das falas por pessoa. Um download
+interrompido continua de onde parou.
 
 `separador traduzir` traduz uma legenda que já existe, como uma corrigida à mão, e grava
 `legenda.pt.srt` ao lado dela. Na janela do programa, isso está em **Configurações →

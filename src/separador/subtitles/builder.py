@@ -3,15 +3,20 @@
 As palavras são percorridas em ordem e agrupadas em blocos; cada bloco começa
 no início da sua primeira palavra. Depois o fim de cada bloco é estendido para
 respeitar a duração mínima e a velocidade de leitura, sem invadir o próximo.
+
+Se a transcrição diz quem fala, cada bloco é de uma pessoa só; ver dialogue_cue para a
+exceção, o bloco de diálogo.
 """
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import groupby
 
 from separador import config
-from separador.models import Cue, Segment, SubtitleRules, Transcript
+from separador.models import Cue, Segment, SubtitleRules, Transcript, Word
 from separador.subtitles import unspaced
+from separador.subtitles.speakers import dialogue_dash
 from separador.subtitles.wrap import is_weak_word, lines_needed, normalize_text, wrap_text
 
 
@@ -27,6 +32,7 @@ class TimedWord:
     end: float
     segment: int
     space_before: bool = True
+    speaker: int | None = None
 
 
 def build_cues(transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
@@ -35,12 +41,27 @@ def build_cues(transcript: Transcript, rules: SubtitleRules) -> list[Cue]:
     words = timed_words(transcript, rules)
     if not words:
         return []
-    groups = group_words(words, rules)
+    groups = [
+        group
+        for _, spoken in groupby(words, key=lambda word: word.speaker)
+        for group in group_words(list(spoken), rules)
+    ]
     cues: list[Cue] = []
-    for index, group in enumerate(groups):
-        next_start = groups[index + 1][0].start if index + 1 < len(groups) else None
-        cues.append(make_cue(index + 1, group, next_start, rules))
+    position = 0
+    while position < len(groups):
+        index = len(cues) + 1
+        cue = dialogue_cue(index, groups, position, rules)
+        if cue is None:
+            following = start_of(groups, position + 1)
+            cue = make_cue(index, groups[position], following, rules)
+        cues.append(cue)
+        position += max(1, len(cue.speakers))
     return cues
+
+
+def start_of(groups: Sequence[Sequence[TimedWord]], position: int) -> float | None:
+    """Início do grupo, ou None se não há grupo nesta posição."""
+    return groups[position][0].start if position < len(groups) else None
 
 
 def rules_for_language(rules: SubtitleRules, language: str) -> SubtitleRules:
@@ -89,14 +110,28 @@ def segment_words(
     if language is None or not unspaced.is_unspaced(language):
         for word in segment.words:
             if text := word.text.strip():
-                yield TimedWord(text, word.start, word.end, index)
+                yield TimedWord(text, word.start, word.end, index, speaker=word.speaker)
         return
-    found = unspaced.phrases(segment, language, rules.pause_split, rules.max_chars_per_line)
-    for position, phrase in enumerate(found):
-        space = phrase.space_before or (
-            position == 0 and unspaced.needs_space(previous, phrase.text)
-        )
-        yield TimedWord(phrase.text, phrase.start, phrase.end, index, space)
+    for speaker, spoken in speaker_segments(segment):
+        found = unspaced.phrases(spoken, language, rules.pause_split, rules.max_chars_per_line)
+        for position, phrase in enumerate(found):
+            space = phrase.space_before or (
+                position == 0 and unspaced.needs_space(previous, phrase.text)
+            )
+            yield TimedWord(phrase.text, phrase.start, phrase.end, index, space, speaker)
+        previous = found[-1].text if found else previous
+
+
+def speaker_segments(segment: Segment) -> Iterator[tuple[int | None, Segment]]:
+    """O segmento dividido onde muda quem fala: uma expressão nunca junta duas pessoas."""
+    position = 0
+    for speaker, group in groupby(segment.words, key=lambda word: word.speaker):
+        words: tuple[Word, ...] = tuple(group)
+        text = segment.text[position:]
+        yield speaker, replace(segment, text=text, words=words)
+        for word in words:
+            found = segment.text.find(word.text.strip(), position)
+            position = position if found < 0 else found + len(word.text.strip())
 
 
 class CloseReason(StrEnum):
@@ -253,7 +288,69 @@ def make_cue(
     natural_end = max(max(word.end for word in group), start + config.SUBTITLE_TIME_EPSILON)
     end = extended_end(start, natural_end, text_width(text, rules), next_start, rules)
     lines = wrap_text(text, rules.max_chars_per_line, rules.max_lines, rules.language)
-    return Cue(index=index, start=start, end=end, lines=lines)
+    speaker = group[0].speaker
+    return Cue(index, start, end, lines, () if speaker is None else (speaker,))
+
+
+def dialogue_cue(
+    index: int, groups: Sequence[Sequence[TimedWord]], position: int, rules: SubtitleRules
+) -> Cue | None:
+    """Bloco com as falas de groups[position] e da pessoa seguinte, ou None se não convém.
+
+    Cada pessoa fica numa linha, com travessão. Só convém se as duas falas são frases
+    completas, cabem uma em cada linha e, sozinha, uma delas ficaria curta ou rápida demais.
+    """
+    dash = dialogue_dash(rules.language)
+    if dash is None or rules.max_lines < 2 or position + 1 >= len(groups):
+        return None
+    first, second = groups[position], groups[position + 1]
+    speakers = (first[0].speaker, second[0].speaker)
+    if speakers[0] is None or speakers[1] is None or speakers[0] == speakers[1]:
+        return None
+    if second[0].start - first[-1].end >= rules.pause_split:
+        return None
+    if not (_is_whole(groups, position) and ends_sentence(second[-1].text)):
+        return None
+    lines = (dash + text_of(first), dash + text_of(second))
+    if any(text_width(line, rules) > rules.max_chars_per_line for line in lines):
+        return None
+    start = first[0].start
+    natural_end = max(word.end for word in [*first, *second])
+    if natural_end - start > rules.max_duration:
+        return None
+    following = start_of(groups, position + 2)
+    alone = (
+        make_cue(index, first, second[0].start, rules),
+        make_cue(index, second, following, rules),
+    )
+    if not any(is_hard_to_read(cue, rules) for cue in alone):
+        return None
+    chars = sum(text_width(line, rules) for line in lines)
+    end = extended_end(start, natural_end, chars, following, rules)
+    return Cue(index, start, end, lines, (speakers[0], speakers[1]))
+
+
+def _is_whole(groups: Sequence[Sequence[TimedWord]], position: int) -> bool:
+    """O grupo termina a frase e não é a continuação do anterior, da mesma pessoa."""
+    group = groups[position]
+    previous = groups[position - 1][-1] if position else None
+    continues = (
+        previous is not None
+        and previous.speaker == group[0].speaker
+        and not ends_sentence(previous.text)
+    )
+    return ends_sentence(group[-1].text) and not continues
+
+
+def is_hard_to_read(cue: Cue, rules: SubtitleRules) -> bool:
+    """Bloco que fica menos tempo na tela do que o mínimo, ou que exige leitura rápida demais."""
+    duration = cue.end - cue.start
+    chars = sum(text_width(line, rules) for line in cue.lines)
+    margin = config.SUBTITLE_TIME_EPSILON
+    return (
+        duration < rules.min_duration - margin
+        or chars / rules.max_chars_per_second > duration + margin
+    )
 
 
 def extended_end(

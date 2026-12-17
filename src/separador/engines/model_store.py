@@ -131,7 +131,9 @@ class HubModelStore:
 
             self._fetch(source, file, partial, on_bytes, cancel)
             _verify(source, file, partial, cancel)
-            partial.replace(snapshot / file.name)
+            target = snapshot / file.name
+            target.parent.mkdir(parents=True, exist_ok=True)  # o nome pode incluir uma subpasta
+            partial.replace(target)
             done += file.size
         _write_reference(source)
         shutil.rmtree(partial_dir, ignore_errors=True)
@@ -198,7 +200,7 @@ def _partial_dir(source: ModelSource) -> Path:
 
 def _partial_name(file: ModelFile) -> str:
     """Nome ligado ao conteúdo: uma versão nova do modelo não continua o download da antiga."""
-    return f"{file.sha256[:16]}-{file.name}"
+    return f"{file.sha256[:16]}-{Path(file.name).name}"
 
 
 def _write_reference(source: ModelSource) -> None:

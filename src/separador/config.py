@@ -17,7 +17,7 @@ from separador.models import (
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "3.1.0"
+APP_VERSION: Final[str] = "3.2.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -195,6 +195,37 @@ HY_MT_PINS: Final[dict[TranslationQuality, ModelPin]] = {
         ),
     ),
 }
+# Falas por pessoa: os dois modelos rodam juntos, na CPU. A conversão do Nemotron-3-Diarization
+# (NVIDIA, OpenMDW-1.1) para ONNX é da onnx-community; a do CAM++ (3D-Speaker, Apache-2.0), do
+# autor do sherpa-onnx.
+NEMOTRON_PIN: Final[ModelPin] = ModelPin(
+    "onnx-community/Nemotron-3-Diarization-ONNX",
+    "353b6f8ad2cac3580e982d7fbdf0a010786b0406",
+    (
+        ModelFile(
+            "onnx/model.onnx",
+            303466,
+            "12a7c98fc1ee6ec98ea728c7ffd9fcf6b245f3c9c1ea9f7c2a7cc47c023e3f9d",
+        ),
+        # Os pesos; o model.onnx os procura por este nome, na mesma pasta.
+        ModelFile(
+            "onnx/model.onnx_data",
+            398184448,
+            "c293d9b5930eb9f6172f095ced052c0d1bbdbeb2594a115497583ca209b1dbd6",
+        ),
+    ),
+)
+CAMPPLUS_PIN: Final[ModelPin] = ModelPin(
+    "csukuangfj/speaker-embedding-models",
+    "7829dca2f727a909e19d85983779c16db91a8f98",
+    (
+        ModelFile(
+            "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+            28281165,
+            "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+        ),
+    ),
+)
 HY_MT_MODELS: Final[dict[TranslationQuality, str]] = {
     TranslationQuality.STANDARD: "Hy-MT3 1.8B",
     TranslationQuality.NATURAL: "Hy-MT3 7B",
@@ -276,12 +307,14 @@ PREFERENCES_SAVE_DELAY_MS: Final[int] = 500
 DEFAULT_SEPARATOR: Final[str] = "demucs"
 DEFAULT_TRANSCRIBER: Final[str] = "faster-whisper"
 DEFAULT_TRANSLATOR: Final[str] = "hy-mt3"
+DEFAULT_DIARIZER: Final[str] = "nemotron"
 # Peso de cada etapa no progresso geral. O pipeline normaliza os pesos das etapas que
 # vão rodar (sem legenda, por exemplo, transcrever e montar ficam de fora).
 STEP_WEIGHTS: Final[dict[StepName, float]] = {
     StepName.EXTRACT_AUDIO: 0.05,
     StepName.SEPARATE: 0.35,
     StepName.TRANSCRIBE: 0.50,
+    StepName.DIARIZE: 0.05,
     StepName.BUILD_SUBTITLES: 0.05,
     StepName.TRANSLATE: 0.15,
     StepName.EXPORT: 0.05,
@@ -432,6 +465,33 @@ HALLUCINATION_AVG_LOGPROB: Final[float] = -1.0
 # Texto repetitivo demais (comprime muito, como "obrigado obrigado obrigado...").
 HALLUCINATION_COMPRESSION_RATIO: Final[float] = 2.4
 
+# Falas por pessoa (Nemotron-3-Diarization + CAM++)
+DIARIZATION_SAMPLE_RATE: Final[int] = 16000  # taxa em que os dois modelos trabalham
+# Threads na CPU: com mais de 8, o ganho medido é pequeno.
+DIARIZATION_CPU_THREADS: Final[int] = min(8, max(1, (os.cpu_count() or 2) // 2))
+# Pausa (segundos) que separa dois trechos de fala, cada um com a sua voz comparada.
+DIARIZATION_PAUSE_SECONDS: Final[float] = 0.3
+# Distância entre vozes (0 = iguais) até a qual dois trechos são da mesma pessoa. A distância
+# aumenta um pouco quando o Nemotron diz que são pessoas diferentes.
+DIARIZATION_VOICE_DISTANCE: Final[float] = 0.7
+DIARIZATION_DISAGREEMENT_DISTANCE: Final[float] = 0.1
+# Trechos e pessoas com menos fala que isto (segundos) não formam um falante novo: vão para o
+# de voz mais parecida.
+DIARIZATION_MIN_TURN_SECONDS: Final[float] = 1.0
+DIARIZATION_MIN_SPEAKER_SECONDS: Final[float] = 1.5
+# Nemotron-3-Diarization: valores da configuração do modelo (config.json da revisão fixada).
+# Ele recebe quadros de 10 ms e os resume de 8 em 8 ("passos" de 80 ms).
+NEMOTRON_MODEL_FILE: Final[str] = "onnx/model.onnx"
+NEMOTRON_SPEAKERS: Final[int] = 8  # máximo de pessoas que ele distingue
+NEMOTRON_EMBEDDING_SIZE: Final[int] = 512
+NEMOTRON_FRAMES_PER_STEP: Final[int] = 8
+NEMOTRON_CHUNK_STEPS: Final[int] = 340  # 27 s por vez
+NEMOTRON_LOOKAHEAD_STEPS: Final[int] = 40  # 3 s adiante, só como contexto
+# Memória entre os trechos: os passos recentes e, dos mais antigos, uma amostra de cada voz.
+NEMOTRON_RECENT_STEPS: Final[int] = 40
+NEMOTRON_UPDATE_STEPS: Final[int] = 300
+NEMOTRON_CACHE_STEPS: Final[int] = 264
+
 # Legendas
 # Pontuação depois da qual uma quebra de linha fica natural.
 SUBTITLE_BREAK_PUNCTUATION: Final[tuple[str, ...]] = (
@@ -527,6 +587,22 @@ SUBTITLE_NO_LINE_END: Final[frozenset[str]] = frozenset("「『（【《〈〔�
 SUBTITLE_SMALL_KANA: Final[frozenset[str]] = frozenset(
     "ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
 )
+# Falas por pessoa: até este número de palavras "de outra pessoa" no meio de uma frase contínua
+# é quase sempre engano; elas ficam com quem diz o resto da frase.
+SUBTITLE_SPEAKER_FLICKER_WORDS: Final[int] = 2
+# Pausa (segundos) a partir da qual um trecho curto no meio da frase pode ser de outra pessoa.
+SUBTITLE_SPEAKER_FLICKER_PAUSE_SECONDS: Final[float] = 0.6
+# Travessões que abrem a fala de cada pessoa num bloco de diálogo, na leitura de uma legenda.
+SUBTITLE_DIALOGUE_DASHES: Final[tuple[str, ...]] = ("-", "–", "—")
+# O que o aplicativo escreve antes de cada fala, conforme os guias da Netflix: hífen com espaço
+# ou, nestes idiomas, colado. Em japonês (None), o guia pede uma pessoa por bloco.
+SUBTITLE_DIALOGUE_DASH: Final[str] = "- "
+SUBTITLE_LANGUAGE_DIALOGUE_DASH: Final[dict[str, str | None]] = {
+    "en": "-",
+    "de": "-",
+    "zh": "-",
+    "ja": None,
+}
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
 
@@ -567,8 +643,6 @@ TRANSLATION_MAX_SENTENCE_CHARS: Final[int] = 400
 TRANSLATION_ABBREVIATIONS: Final[frozenset[str]] = frozenset(
     {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "sr.", "sra.", "srta.", "dra.", "prof."}
 )
-# Travessões que abrem a fala de cada pessoa num bloco de diálogo.
-SUBTITLE_DIALOGUE_DASHES: Final[tuple[str, ...]] = ("-", "–", "—")
 
 # Tradução: divisão da frase traduzida entre os blocos originais. Cada divisão possível recebe
 # um custo, e vence a menor. A distância é quanto o corte se afasta da proporção do texto

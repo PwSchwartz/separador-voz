@@ -41,6 +41,7 @@ from separador.model_manager import (
     ModelManager,
     ModelsOverview,
     model_usage,
+    speaker_models_bytes,
     status_text,
 )
 from separador.models import (
@@ -134,6 +135,7 @@ _NATURAL_HELP = (
 _GLOSSARY_HELP = (
     "Nomes e termos do jogo: um glossário de `separador glossarios` ou um arquivo .csv."
 )
+_SPEAKERS_SIZE = format_bytes(speaker_models_bytes())
 _CSV_SUFFIX = ".csv"
 
 
@@ -184,6 +186,7 @@ class JobOptions:
     rules: SubtitleRules
     keep_work_files: bool
     glossary: Glossary | None = None
+    split_speakers: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +267,14 @@ def process(
         str | None,
         typer.Option("--glossario", metavar="NOME|CSV", help=_GLOSSARY_HELP),
     ] = None,
+    split_speakers: Annotated[
+        bool,
+        typer.Option(
+            "--separar-falantes",
+            help="Separar as falas da legenda por pessoa: bloco novo quando muda quem fala. "
+            f"Na primeira vez, baixa cerca de {_SPEAKERS_SIZE}.",
+        ),
+    ] = False,
     precision: Annotated[
         PrecisionOption,
         typer.Option("--precisao", case_sensitive=False, help="Precisão da transcrição."),
@@ -312,12 +323,14 @@ def process(
         raise typer.BadParameter("--traducao-natural precisa de --traduzir.")
     if glossary is not None and no_subtitles:
         raise typer.BadParameter("--glossario não combina com --sem-legenda.")
+    if split_speakers and no_subtitles:
+        raise typer.BadParameter("--separar-falantes não combina com --sem-legenda.")
     console = Console()
     log_path = setup_logging(console, details)
     try:
         options = JobOptions(
             output_dir, track, language, target_language, quality_for(natural), precision, device,
-            outputs, rules, keep_work_files, find_glossary(glossary),
+            outputs, rules, keep_work_files, find_glossary(glossary), split_speakers,
         )  # fmt: skip
         jobs = [build_job(video, options) for video in videos]
         pipeline = pipeline_factory()
@@ -464,6 +477,13 @@ def download_models(
             "--traducao", case_sensitive=False, help="Baixar também este modelo de tradução."
         ),
     ] = None,
+    speakers: Annotated[
+        bool,
+        typer.Option(
+            "--falantes",
+            help=f"Baixar também os modelos de --separar-falantes ({_SPEAKERS_SIZE}).",
+        ),
+    ] = False,
     details: Annotated[
         bool,
         typer.Option("--detalhes", help="Mostrar o log no console e o detalhe técnico dos erros."),
@@ -476,7 +496,9 @@ def download_models(
     cancel = CancelToken()
     try:
         quality = None if translation is None else TranslationQuality[translation.name]
-        downloaded = run_download(manager, Precision[precision.name], quality, cancel, console)
+        downloaded = run_download(
+            manager, Precision[precision.name], quality, speakers, cancel, console
+        )
     except ForcedExitRequestError:
         raise typer.Exit(config.EXIT_CANCELLED) from None
     except SeparadorError as error:
@@ -596,6 +618,7 @@ def build_job(video: Path, options: JobOptions) -> JobConfig:
         subtitle_rules=options.rules,
         keep_work_files=options.keep_work_files,
         glossary=options.glossary,
+        split_speakers=options.split_speakers,
     )
 
 
@@ -670,6 +693,7 @@ def run_download(
     manager: ModelManager,
     precision: Precision,
     translation: TranslationQuality | None,
+    speakers: bool,
     cancel: CancelToken,
     console: Console,
 ) -> tuple[AiModel, ...]:
@@ -681,7 +705,7 @@ def run_download(
             progress.update(task, completed=event.fraction, description=download_message(event))
 
         return run_interruptible(
-            lambda: manager.download(precision, on_progress, cancel, translation),
+            lambda: manager.download(precision, on_progress, cancel, translation, speakers),
             cancel,
             console,
             "Cancelando o download… (Ctrl+C de novo para sair já).",

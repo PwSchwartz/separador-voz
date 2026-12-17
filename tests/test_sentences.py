@@ -1,5 +1,7 @@
 """Junção dos blocos de legenda em frases."""
 
+from dataclasses import replace
+
 import pytest
 
 from separador import config
@@ -82,7 +84,20 @@ def test_text_without_punctuation_is_cut_between_blocks() -> None:
 def test_each_line_of_a_dialogue_is_a_sentence() -> None:
     blocks = cues("- Are you ready / - Not yet", "We should go.")
     assert is_dialogue(plain_lines(blocks[0]))
-    assert texts_of(blocks) == ["- Are you ready", "- Not yet", "We should go."]
+    assert texts_of(blocks) == ["Are you ready", "Not yet", "We should go."]
+
+
+def test_change_of_speaker_separates_sentences() -> None:
+    """Cada pessoa é traduzida separadamente, mesmo sem pontuação entre as falas."""
+    first, second, third = cues("I was going to", "to the car", "you never listen")
+    blocks = [replace(first, speakers=(1,)), replace(second, speakers=(1,)), third]
+    blocks[2] = replace(third, speakers=(2,))
+    assert texts_of(blocks) == ["I was going to to the car", "you never listen"]
+
+
+def test_lines_of_a_speaker_dialogue_lose_the_dash() -> None:
+    block = replace(cue(1, "-Ready? / -Not yet"), speakers=(1, 2))
+    assert texts_of([block]) == ["Ready?", "Not yet"]
 
 
 @pytest.mark.parametrize(

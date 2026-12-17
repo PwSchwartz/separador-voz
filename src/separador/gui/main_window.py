@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from separador import config
 from separador.errors import PreferencesError, SeparadorError
-from separador.formatting import format_corrections
+from separador.formatting import format_bytes, format_corrections
 from separador.glossaries.store import GlossaryStore
 from separador.gui.controller import (
     DISPLAYED_STEPS,
@@ -55,7 +55,7 @@ from separador.gui.window_state import (
     encode_geometry,
     fit_on_screens,
 )
-from separador.model_manager import ModelManager
+from separador.model_manager import ModelManager, speaker_models_bytes
 from separador.models import (
     Device,
     JobResult,
@@ -82,6 +82,10 @@ MINIMUM_SIZE = (520, 640)
 INITIAL_SIZE = (1120, 860)
 PROGRESS_STEPS = 1000  # resolução da barra de progresso
 CHECKING_GPU = "Verificando GPU…"
+SPEAKERS_HINT = (
+    "Começa outro bloco quando muda quem fala. Em teste: confira o resultado. Na primeira vez, "
+    f"baixa cerca de {format_bytes(speaker_models_bytes())}."
+)
 DEVICE_LABELS: dict[Device, str] = {Device.CUDA: "GPU (CUDA)", Device.CPU: "CPU"}
 PRECISION_OPTIONS: list[tuple[str, object]] = [
     ("Rápida", Precision.FAST),
@@ -282,10 +286,17 @@ class MainWindow(QMainWindow):
         self.max_lines = QSpinBox()
         self.max_lines.setRange(*config.GUI_MAX_LINES_RANGE)
         self.max_lines.setValue(ScreenState().max_lines)
+        self.speakers_check = QCheckBox("Separar falas por pessoa")
+        self.speakers_hint = secondary_label(SPEAKERS_HINT)
+        speakers_box = QVBoxLayout()
+        speakers_box.setSpacing(4)
+        speakers_box.addWidget(self.speakers_check)
+        speakers_box.addWidget(self.speakers_hint)
         form.addRow("Idioma da fala", self.language_combo)
         form.addRow("Traduzir legenda para", translate_box)
         form.addRow("Glossário", glossary_row)
         form.addRow("Precisão da transcrição", precision_box)
+        form.addRow("Falantes", speakers_box)
         form.addRow("Máx. de caracteres por linha", self.max_chars)
         form.addRow("Linhas por bloco", self.max_lines)
         card.add(form)
@@ -416,6 +427,7 @@ class MainWindow(QMainWindow):
         for check in (self.voice_check, self.background_check, self.subtitles_check):
             check.toggled.connect(self._reset_progress)
         self.translate_combo.currentIndexChanged.connect(self._reset_progress)
+        self.speakers_check.toggled.connect(self._reset_progress)
         self.precision.changed.connect(self.refresh)
         self.device_group.buttonToggled.connect(self.refresh)
         self._connect_preference_changes()
@@ -439,6 +451,7 @@ class MainWindow(QMainWindow):
         self.translate_combo.currentIndexChanged.connect(self.schedule_save)
         self.natural.changed.connect(self.schedule_save)
         self.glossary_combo.currentIndexChanged.connect(self.schedule_save)
+        self.speakers_check.toggled.connect(self.schedule_save)
         self.precision.changed.connect(self.schedule_save)
         self.max_chars.valueChanged.connect(self.schedule_save)
         self.max_lines.valueChanged.connect(self.schedule_save)
@@ -457,6 +470,7 @@ class MainWindow(QMainWindow):
             target_language=self.translate_combo.currentData(),
             translation_quality=self.natural.quality(),
             glossary=self.glossary_combo.glossary(),
+            split_speakers=self.speakers_check.isChecked(),
             precision=precision,
             max_chars=self.max_chars.value(),
             max_lines=self.max_lines.value(),
@@ -520,10 +534,11 @@ class MainWindow(QMainWindow):
             self.device_reason.setText(f"{DEVICE_LABELS[decision.device]}: {decision.reason}")
 
     def _refresh_translation(self) -> None:
-        """Tradução e glossário precisam da legenda; a natural, também de GPU com VRAM."""
+        """As opções do texto precisam da legenda; a tradução natural, também de GPU com VRAM."""
         enabled = self.subtitles_check.isChecked() and not self._controller.busy
         self.translate_combo.setEnabled(enabled)
         self.glossary_combo.setEnabled(enabled)
+        self.speakers_check.setEnabled(enabled)
         checking = self._controller.hardware is None
         problem = self._controller.natural_translation_problem(self.selected_device())
         self.natural.set_availability(enabled, CHECKING_GPU if checking else problem, checking)
@@ -712,6 +727,7 @@ class MainWindow(QMainWindow):
             target = self.translate_combo.findData(prefs.target_language)
             self.translate_combo.setCurrentIndex(0 if prefs.target_language is None else target)
             self._load_glossaries(prefs.glossary)
+            self.speakers_check.setChecked(prefs.split_speakers)
             self.natural.set_wanted(prefs.translation_quality is TranslationQuality.NATURAL)
             self.voice_check.setChecked(prefs.outputs.voice)
             self.background_check.setChecked(prefs.outputs.background)
@@ -746,6 +762,7 @@ class MainWindow(QMainWindow):
             target_language=state.target_language,
             translation_quality=self.natural.wanted_quality(),
             glossary=glossary.name if glossary is not None else None,
+            split_speakers=state.split_speakers,
             outputs=self._outputs,
             max_chars_per_line=state.max_chars,
             max_lines=state.max_lines,
@@ -785,7 +802,8 @@ class MainWindow(QMainWindow):
         self._dialogs.show_about(self, notices if notices.is_file() else None)
 
     def _show_models(self) -> None:
-        self._dialogs.show_models(self, self._models, self._log_path)
+        speakers = self.speakers_check.isChecked()
+        self._dialogs.show_models(self, self._models, self._log_path, speakers)
 
     def _load_glossaries(self, selected: str | None) -> None:
         self.glossary_combo.set_glossaries(self._glossaries.load_all(), selected)

@@ -38,7 +38,16 @@ from separador.models import (
 )
 from separador.pipeline import REPORTED_TO_CALLER
 from separador.preferences import OutputMode, UserPreferences, load_preferences, save_preferences
-from tests.fakes import DEMUCS, HY_MT_LARGE, LARGE, MEDIUM, SMALL, FakeModelStore
+from tests.fakes import (
+    CAMPPLUS,
+    DEMUCS,
+    HY_MT_LARGE,
+    LARGE,
+    MEDIUM,
+    NEMOTRON,
+    SMALL,
+    FakeModelStore,
+)
 
 runner = CliRunner()
 
@@ -179,6 +188,7 @@ def test_gui_preferences_are_ignored(
         precision=Precision.MAX,
         device=Device.CPU,
         source_language="ja",
+        split_speakers=True,
         outputs=OutputSelection(voice=False, background=True, subtitles=False),
         max_chars_per_line=20,
         max_lines=1,
@@ -202,6 +212,7 @@ def test_every_option_becomes_job_config(tmp_path: Path, pipeline: FakePipeline)
         "--idioma", "pt",
         "--traduzir", "EN",
         "--traducao-natural",
+        "--separar-falantes",
         "--precisao", "maxima",
         "--dispositivo", "cpu",
         "--sem-voz",
@@ -217,6 +228,7 @@ def test_every_option_becomes_job_config(tmp_path: Path, pipeline: FakePipeline)
     assert job.source_language == "pt"
     assert job.target_language == "en"
     assert job.translation_quality is TranslationQuality.NATURAL
+    assert job.split_speakers is True
     assert job.precision is Precision.MAX
     assert job.device is Device.CPU
     assert job.outputs == OutputSelection(voice=False, background=False, subtitles=True)
@@ -632,6 +644,14 @@ def test_models_download_with_translation(store: FakeModelStore) -> None:
     assert store.downloads == [HY_MT_LARGE]
 
 
+def test_models_download_with_the_speaker_models(store: FakeModelStore) -> None:
+    command = ["modelos", "baixar", "--precisao", "rapida", "--falantes"]
+    result = runner.invoke(cli.app, command)
+    assert result.exit_code == config.EXIT_OK
+    assert store.downloads == [NEMOTRON, CAMPPLUS]
+    assert "Falas separadas por pessoa" in result.output
+
+
 def test_models_already_downloaded(store: FakeModelStore) -> None:
     result = runner.invoke(cli.app, ["modelos", "baixar", "--precisao", "rapida"])
     assert result.exit_code == config.EXIT_OK
@@ -807,6 +827,12 @@ def test_unknown_glossary(
         assert "Glossário “Zelda” não encontrado. Existentes: “The Witcher 3”." in result.output
     assert pipeline.jobs == []
     assert translator.jobs == []
+
+
+def test_split_speakers_needs_the_subtitles(tmp_path: Path, pipeline: FakePipeline) -> None:
+    result = invoke("processar", tmp_path / "a.mp4", "--separar-falantes", "--sem-legenda")
+    assert result.exit_code == config.EXIT_USAGE
+    assert pipeline.jobs == []
 
 
 def test_glossary_needs_the_subtitles(tmp_path: Path, pipeline: FakePipeline) -> None:

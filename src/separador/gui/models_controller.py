@@ -49,14 +49,18 @@ class ModelsController(QObject):
         self._start(task, refresh_next=False)
 
     def download(
-        self, precision: Precision | None, translation: TranslationQuality | None = None
+        self,
+        precision: Precision | None,
+        translation: TranslationQuality | None = None,
+        speakers: bool = False,
     ) -> None:
-        """Baixa o que falta para processar nesta precisão ou para traduzir."""
+        """Baixa o que falta para processar nesta precisão, traduzir ou separar as falas."""
         if self.busy:
             return
         cancel = self._cancel = CancelToken()
         worker = CancellableWorker(
-            lambda emit: self._manager.download(precision, emit, cancel, translation), cancel
+            lambda emit: self._manager.download(precision, emit, cancel, translation, speakers),
+            cancel,
         )
         worker.progressed.connect(self.progressed)
         worker.succeeded.connect(self.downloaded)

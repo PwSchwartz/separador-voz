@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from separador import config
 from separador.models import Cue
 from separador.subtitles import unspaced
+from separador.subtitles.speakers import without_dash
 
 # Marcação de estilo aceita por alguns players: <i>, <font color=...>, {\an8}.
 _TAGS = re.compile(r"</?[a-zA-Z][^<>]*>|\{\\[^{}]*\}")
@@ -46,7 +47,7 @@ def split_sentences(cues: Sequence[Cue], language: str | None) -> list[Sentence]
     """Frases da legenda, em ordem. `language` é o idioma do texto (None se desconhecido).
 
     Uma frase termina em pontuação final, num silêncio maior que
-    TRANSLATION_SENTENCE_GAP_SECONDS, na troca de pessoa de um diálogo, num bloco só com
+    TRANSLATION_SENTENCE_GAP_SECONDS, quando muda quem fala, num bloco só com
     símbolos ("♪♪") ou, sem nada disso, no último bloco que cabe em TRANSLATION_MAX_SENTENCE_CHARS.
     """
     fragments = list(_fragments(cues))
@@ -88,7 +89,8 @@ class _Fragment:
     cue: int
     text: str
     closed: bool  # termina em pontuação final
-    dialogue: bool  # é a fala inteira de uma pessoa
+    dialogue: bool  # é a fala inteira de uma pessoa, num bloco com outras
+    speakers: tuple[int, ...] = ()
 
 
 def _fragments(cues: Sequence[Cue]) -> Iterator[_Fragment]:
@@ -96,15 +98,17 @@ def _fragments(cues: Sequence[Cue]) -> Iterator[_Fragment]:
         lines = plain_lines(cue)
         if is_dialogue(lines):
             for line in lines:
-                yield _Fragment(position, line, closed=True, dialogue=True)
+                # O travessão volta na legenda traduzida, do jeito do idioma dela.
+                yield _Fragment(position, without_dash(line), closed=True, dialogue=True)
             continue
         text = " ".join(lines)
         start = 0
         for match in _SENTENCE_END.finditer(text):
-            yield _Fragment(position, text[start : match.end()].strip(), True, False)
+            sentence = text[start : match.end()].strip()
+            yield _Fragment(position, sentence, True, False, cue.speakers)
             start = match.end()
         if rest := text[start:].strip():
-            yield _Fragment(position, rest, False, False)
+            yield _Fragment(position, rest, False, False, cue.speakers)
 
 
 def _is_boundary(fragment: _Fragment, following: _Fragment, cues: Sequence[Cue]) -> bool:
@@ -112,7 +116,7 @@ def _is_boundary(fragment: _Fragment, following: _Fragment, cues: Sequence[Cue])
     silence = cues[following.cue].start - cues[fragment.cue].end
     if silence > config.TRANSLATION_SENTENCE_GAP_SECONDS:
         return True
-    if fragment.dialogue or following.dialogue:
+    if fragment.dialogue or following.dialogue or fragment.speakers != following.speakers:
         return True
     if fragment.cue != following.cue and (_only_symbols(fragment) or _only_symbols(following)):
         return True

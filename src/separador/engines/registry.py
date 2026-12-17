@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Generic, TypeVar
 
-from separador.engines.base import Separator, Transcriber, Translator
+from separador.engines.base import Diarizer, Separator, Transcriber, Translator
 from separador.errors import SeparadorError
 
 T = TypeVar("T")
@@ -40,3 +40,4 @@ class EngineRegistry(Generic[T]):
 separators: EngineRegistry[Separator] = EngineRegistry("separação")
 transcribers: EngineRegistry[Transcriber] = EngineRegistry("transcrição")
 translators: EngineRegistry[Translator] = EngineRegistry("tradução")
+diarizers: EngineRegistry[Diarizer] = EngineRegistry("falas por pessoa")
