@@ -5,7 +5,9 @@ WHISPER_PINS, que a loja de modelos já baixou para MODELS_DIR. Na GPU, as DLLs 
 CUDA 12 que o CTranslate2 exige são carregadas por cuda_libs. Qualquer falha da GPU (ao
 carregar ou ao rodar) faz a transcrição inteira ser refeita na CPU (int8).
 
-Com nomes de um glossário, o áudio é transcrito duas vezes (ver name_merge).
+Com nomes de um glossário, o áudio é transcrito duas vezes (ver name_merge). Depois de uma
+passada, trechos curtos podem ser ouvidos de novo para corrigir dois defeitos conhecidos do
+Whisper: palavras longe da frase (stray_words) e trechos sem pontuação (punctuation).
 
 O faster_whisper só é importado ao carregar o modelo (lazy), para não atrasar a
 abertura da CLI. Os testes injetam um modelo falso por `model_factory`.
@@ -25,6 +27,14 @@ from separador.engines.gpu_fallback import describe_exception, gpu_fallback_reas
 from separador.engines.model_cache import require_model_dir, route_huggingface_logs
 from separador.engines.model_catalog import WHISPER_SOURCES
 from separador.engines.transcribers.name_merge import merge_names
+from separador.engines.transcribers.punctuation import restore_punctuation
+from separador.engines.transcribers.recording import (
+    AudioReader,
+    FloatArray,
+    Recording,
+    read_audio,
+)
+from separador.engines.transcribers.stray_words import rejoin_stray_words
 from separador.errors import ModelDownloadError, ProcessingCancelled, TranscriptionError
 from separador.models import (
     Device,
@@ -80,7 +90,7 @@ class WhisperInfoLike(Protocol):
 
 class WhisperModelLike(Protocol):
     def transcribe(
-        self, audio: str, **options: Any
+        self, audio: str | FloatArray, **options: Any
     ) -> tuple[Iterable[WhisperSegmentLike], WhisperInfoLike]:
         """Devolve os segmentos (gerados aos poucos) e as informações do áudio."""
         ...
@@ -239,8 +249,10 @@ class FasterWhisperTranscriber:
     def __init__(
         self,
         model_factory: ModelFactory = load_whisper_model,
+        audio_reader: AudioReader = read_audio,
     ) -> None:
         self._model_factory = model_factory
+        self._audio_reader = audio_reader
         self._models: dict[tuple[str, Device], WhisperModelLike] = {}
         self.last_device: Device | None = None
         self.last_fallback_reason: str | None = None
@@ -312,10 +324,13 @@ class FasterWhisperTranscriber:
     ) -> Transcript:
         """Transcreve; com `hotwords`, de novo com eles, para acertar só os nomes."""
         model = self._get_model(model_name, device)
+        recording = Recording(audio_path, self._audio_reader)
         passes = 2 if hotwords else 1
         transcript = _run_model(
             model, audio_path, language, (), lambda part: on_progress(part / passes), cancel
         )
+        transcript = _with_words_in_place(model, recording, transcript, cancel)
+        transcript = _with_punctuation(model, recording, transcript, cancel)
         if not hotwords:
             return transcript
         hinted = _run_model(
@@ -326,6 +341,7 @@ class FasterWhisperTranscriber:
             lambda part: on_progress((1 + part) / passes),
             cancel,
         )
+        hinted = _with_words_in_place(model, recording, hinted, cancel)
         return merge_names(transcript, hinted, hotwords)
 
     def release(self) -> None:
@@ -387,6 +403,53 @@ def _run_model(
         language=language or info.language,
         segments=tuple(s for s in segments if s is not None),
     )
+
+
+def _with_words_in_place(
+    model: WhisperModelLike, recording: Recording, transcript: Transcript, cancel: CancelToken
+) -> Transcript:
+    """A transcrição com as palavras soltas de volta nas frases delas."""
+
+    def listen(start: float, end: float) -> list[Word]:
+        # Sem o detector de voz: é ele que separa a palavra da frase.
+        options = {"vad_filter": False}
+        return _listen_again(model, recording, start, end, transcript.language, options, cancel)
+
+    return rejoin_stray_words(transcript, recording.voice_share, listen)
+
+
+def _with_punctuation(
+    model: WhisperModelLike, recording: Recording, transcript: Transcript, cancel: CancelToken
+) -> Transcript:
+    """A transcrição com a pontuação dos trechos em que o Whisper a deixou de lado."""
+
+    def listen(start: float, end: float, context: str | None) -> list[Word]:
+        # Aqui o contexto passa de uma janela para a outra, para o estilo dele durar até o fim.
+        options = {"initial_prompt": context, "condition_on_previous_text": True}
+        start = max(0.0, start - config.WHISPER_RELISTEN_MARGIN_SECONDS)
+        return _listen_again(model, recording, start, end, transcript.language, options, cancel)
+
+    return restore_punctuation(transcript, listen)
+
+
+def _listen_again(
+    model: WhisperModelLike,
+    recording: Recording,
+    start: float,
+    end: float,
+    language: str,
+    options: dict[str, Any],
+    cancel: CancelToken,
+) -> list[Word]:
+    """As palavras ouvidas só neste intervalo do áudio (os tempos delas não são usados)."""
+    cancel.raise_if_cancelled()
+    piece = recording.piece(start, end + config.WHISPER_RELISTEN_MARGIN_SECONDS)
+    raw_segments, _ = model.transcribe(piece, **{**transcribe_options(language), **options})
+    heard: list[Word] = []
+    for segment in raw_segments:
+        cancel.raise_if_cancelled()
+        heard.extend(word for raw in segment.words or () if (word := to_word(raw)) is not None)
+    return heard
 
 
 def _resolve_device(device: Device) -> Device:

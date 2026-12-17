@@ -17,7 +17,7 @@ from separador.models import (
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "3.2.0"
+APP_VERSION: Final[str] = "3.2.1"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -457,6 +457,32 @@ WHISPER_MAX_HOTWORDS: Final[int] = 40
 WHISPER_NAME_REGION_MAX_SECONDS: Final[float] = 4.0
 WHISPER_NAME_TIME_TOLERANCE_SECONDS: Final[float] = 1.0
 WHISPER_NAME_MIN_LENGTH: Final[float] = 0.5
+
+# Palavra solta: sem pontuação final, longe da seguinte do mesmo segmento (pausa mínima, em
+# segundos) e num lugar em que quase não há voz (parte do tempo dela). Só volta para a frase se
+# for ouvida ali, do áudio um pouco antes dela até tantas palavras. Ver stray_words.py.
+WHISPER_STRAY_WORD_PAUSE_SECONDS: Final[float] = 2.0
+WHISPER_STRAY_WORD_MAX_VOICE: Final[float] = 0.35
+WHISPER_STRAY_WORD_LISTEN_SECONDS: Final[float] = 1.0
+WHISPER_STRAY_WORD_LISTEN_WORDS: Final[int] = 6
+# Duração máxima que ela recebe ao voltar para junto da frase.
+WHISPER_STRAY_WORD_MAX_SECONDS: Final[float] = 0.4
+# Folga (segundos) em volta de um trecho ouvido de novo.
+WHISPER_RELISTEN_MARGIN_SECONDS: Final[float] = 0.3
+# Chance a partir da qual o detector considera que há voz (o padrão dele).
+WHISPER_VOICE_THRESHOLD: Final[float] = 0.5
+
+# Trecho sem pontuação: sequência de palavras sem nenhuma, longa demais para ser uma frase. É
+# ouvido de novo, com até tantas palavras já pontuadas como contexto. Ver punctuation.py.
+WHISPER_PLAIN_PASSAGE_MIN_WORDS: Final[int] = 20
+# Em japonês e chinês, cada "palavra" do Whisper tem um ou dois caracteres.
+WHISPER_PLAIN_PASSAGE_MIN_WORDS_UNSPACED: Final[int] = 45
+WHISPER_PUNCTUATION_CONTEXT_WORDS: Final[int] = 60
+# Parte mínima das palavras que precisa coincidir para valer a pontuação do que se ouviu de novo.
+WHISPER_PUNCTUATION_MIN_SIMILARITY: Final[float] = 0.7
+# Se ouvir de novo não adianta, uma pausa assim (segundos) vira fim de frase. Nos trechos bem
+# pontuados que foram medidos, 89% das pausas com pontuação desse tamanho eram fim de frase.
+WHISPER_SENTENCE_PAUSE_SECONDS: Final[float] = 1.0
 
 # Filtro de alucinações (valores de referência do próprio Whisper).
 # Segmento provavelmente sem fala: no_speech_prob acima E avg_logprob abaixo.

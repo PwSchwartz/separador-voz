@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from separador import config
@@ -19,6 +20,7 @@ from separador.engines.transcribers.faster_whisper import (
     WhisperModelLike,
     WhisperSegmentLike,
 )
+from separador.engines.transcribers.recording import FloatArray
 from separador.errors import (
     HardwareError,
     ModelDownloadError,
@@ -67,7 +69,7 @@ class FakeModel:
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     def transcribe(
-        self, audio: str, **options: Any
+        self, audio: str | FloatArray, **options: Any
     ) -> tuple[Iterable[WhisperSegmentLike], FakeInfo]:
         self.calls.append({"audio": audio, **options})
         return self._generate(), self.info
@@ -188,7 +190,7 @@ class NameModel(FakeModel):
     """Responde outro texto quando recebe os nomes."""
 
     def transcribe(
-        self, audio: str, **options: Any
+        self, audio: str | FloatArray, **options: Any
     ) -> tuple[Iterable[WhisperSegmentLike], FakeInfo]:
         without_names = options["hotwords"] is None
         text = "Look at Gerald, the old man." if without_names else "Look at Geralt, the old guy!"
@@ -390,6 +392,106 @@ def test_transcript_applies_filter() -> None:
     segments = [*sample_segments(), FakeSegment(" junk", 8.0, 9.0, compression_ratio=5.0)]
     transcript = run(transcriber_with(FakeModel(segments)))
     assert [s.text for s in transcript.segments] == ["Hello world.", "Second line"]
+
+
+# --- Trechos ouvidos de novo ----------------------------------------------------------
+
+PLAIN = "i see i'll do that wait take this with you " + "we should go now " * 3
+PUNCTUATED = "I see. I'll do that. Wait, take this with you. " + "We should go now. " * 3
+
+
+class AgainModel(FakeModel):
+    """O áudio inteiro sai de um jeito; um trecho (amostras, e não um arquivo), de outro."""
+
+    def __init__(self, whole: list[FakeSegment], again: str, error: Exception | None = None):
+        super().__init__(whole)
+        self.whole, self.again, self.again_error = whole, again, error
+
+    def transcribe(
+        self, audio: str | FloatArray, **options: Any
+    ) -> tuple[Iterable[WhisperSegmentLike], FakeInfo]:
+        whole = isinstance(audio, str)
+        self.error = None if whole else self.again_error
+        self.segments = self.whole if whole else two_pass_segments(self.again)
+        return super().transcribe(audio, **options)
+
+
+def silence(path: Path) -> FloatArray:
+    return np.zeros(100 * 16000, np.float32)
+
+
+def after(text: str, start: float) -> FakeSegment:
+    """Um segmento com uma palavra por segundo a partir de `start`."""
+    words = [
+        FakeWord(f" {word}", start + i, start + i + 1.0) for i, word in enumerate(text.split())
+    ]
+    return FakeSegment(f" {text}", start, start + len(words), words)
+
+
+def test_plain_passage_is_heard_again_with_the_punctuated_text_as_context() -> None:
+    model = AgainModel([after("My child, you are pale.", 0.0), after(PLAIN, 10.0)], PUNCTUATED)
+    engine = FasterWhisperTranscriber(FakeFactory({Device.CPU: model}), silence)
+    transcript = run(engine)
+    assert [s.text for s in transcript.segments] == ["My child, you are pale.", PUNCTUATED.strip()]
+    again = model.calls[1]
+    assert again["initial_prompt"] == "My child, you are pale."
+    assert again["condition_on_previous_text"] is True
+    assert again["language"] == "en"
+    count = len(PLAIN.split())
+    seconds = len(again["audio"]) / 16000
+    assert seconds == pytest.approx(count + 2 * config.WHISPER_RELISTEN_MARGIN_SECONDS, abs=0.01)
+
+
+def test_stray_word_is_heard_again_without_voice_detection() -> None:
+    words = [FakeWord(" My", 1.0, 1.6), FakeWord(" child,", 60.0, 60.5), FakeWord(" hi.", 60.5, 61)]
+    model = AgainModel([FakeSegment(" My child, hi.", 1.0, 61.0, words)], "My child, hi.")
+    engine = FasterWhisperTranscriber(FakeFactory({Device.CPU: model}), silence)
+    transcript = run(engine)
+    assert [w.start for w in transcript.words] == [59.6, 60.0, 60.5]
+    assert transcript.segments[0].start == 59.6
+    assert [call["vad_filter"] for call in model.calls] == [True, False]
+
+
+def test_audio_is_not_read_when_nothing_needs_a_second_look() -> None:
+    def must_not_read(path: Path) -> FloatArray:
+        raise AssertionError("o áudio não deveria ser lido")
+
+    model = FakeModel(sample_segments())
+    run(FasterWhisperTranscriber(FakeFactory({Device.CPU: model}), must_not_read))
+    assert len(model.calls) == 1
+
+
+def test_names_are_merged_into_the_corrected_transcript() -> None:
+    model = AgainModel([after(PLAIN, 10.0)], PUNCTUATED)
+    engine = FasterWhisperTranscriber(FakeFactory({Device.CPU: model}), silence)
+    transcript = engine.transcribe(
+        AUDIO, None, Precision.FAST, Device.CPU, ignore_progress, CancelToken(), ["Geralt"]
+    )
+    assert transcript.segments[0].text == PUNCTUATED.strip()
+    assert [call["hotwords"] is None for call in model.calls] == [True, True, False]
+
+
+def test_gpu_failure_in_the_second_look_redoes_everything_on_cpu() -> None:
+    failure = RuntimeError("CUDA failed with error out of memory")
+    gpu = AgainModel([after(PLAIN, 10.0)], "", failure)
+    cpu = AgainModel([after(PLAIN, 10.0)], PUNCTUATED)
+    engine = FasterWhisperTranscriber(FakeFactory({Device.CUDA: gpu, Device.CPU: cpu}), silence)
+    assert run(engine, device=Device.CUDA).segments[0].text == PUNCTUATED.strip()
+    assert engine.last_device is Device.CPU
+
+
+def test_cancel_is_checked_before_the_second_look() -> None:
+    token = CancelToken()
+
+    def cancel_at_the_end(fraction: float) -> None:
+        if fraction == 1.0:
+            token.cancel()
+
+    model = AgainModel([after(PLAIN, 10.0)], PUNCTUATED)
+    engine = FasterWhisperTranscriber(FakeFactory({Device.CPU: model}), silence)
+    with pytest.raises(ProcessingCancelled):
+        engine.transcribe(AUDIO, None, Precision.FAST, Device.CPU, cancel_at_the_end, token)
+    assert len(model.calls) == 1
 
 
 # --- Falhas da GPU, volta para a CPU e erros ---------------------------------------------

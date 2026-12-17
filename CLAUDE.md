@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 3.2.0 (passo 3.2, parte 2: falas separadas por pessoa). **Próximo passo:** o painel de escolha dos falantes.
+**Versão atual:** 3.2.1 (passo 3.2.1: correções na transcrição). **Próximo passo:** o painel de escolha dos falantes.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -62,6 +62,10 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
   - Trocas de até 2 palavras dentro de uma frase são desfeitas (`subtitles/speakers.py`), mas só se a frase tem pontuação final: sem essa condição, os comandos curtos pioraram de 83% para 66%.
   - Travessão conforme o idioma da legenda (guias da Netflix): "- " em geral, "-" em inglês, alemão e chinês; em japonês, uma pessoa por bloco.
   - Quem fala fica em `Cue.speakers` e chega em `JobResult.cues` e `translated_cues`, só na memória; o `.srt` não muda.
+- **Correções na transcrição** (`engines/transcribers/`): depois da passada do Whisper, trechos curtos podem ser ouvidos de novo, só quando há sinal de um destes defeitos.
+  - Palavra solta (`stray_words.py`): o detector de voz cola as falas, e uma palavra na emenda cai na fala anterior, às vezes minutos antes. Ela só muda de lugar com duas provas: quase não há voz onde está e é ouvida junto da frase. Não usar só a voz: assim, 17 de 47 palavras ditas mesmo isoladas mudariam de lugar (com as duas, 2).
+  - Trecho sem pontuação (`punctuation.py`): cada janela de 30 s começa sem contexto e às vezes sai toda em minúsculas. O trecho é ouvido de novo com um texto já pontuado do vídeo como contexto, e dali só vêm a pontuação e as maiúsculas, nunca palavras ou tempos. Se não adiantar, pausas de 1 s viram fim de frase.
+  - Não ligar `condition_on_previous_text` no áudio inteiro: o estilo ruim passa para as janelas seguintes (26 de 383 ruins, contra 32 de 378 sem ele) e algumas falas mudam ou somem.
 - **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`, `NEMOTRON_PIN`, `CAMPPLUS_PIN`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
 - **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano mantém os espaços e as regras gerais, com máximo de 16 caracteres por linha. Ver `subtitles/unspaced.py`.
 

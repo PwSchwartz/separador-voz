@@ -56,6 +56,11 @@ def joined(words: Sequence[Word], language: str) -> TextLine:
     return TextLine("".join(pieces), tuple(spans), tuple(words))
 
 
+def comparison_keys(words: Sequence[Word]) -> list[str]:
+    """As palavras sem maiúsculas nem pontuação, para comparar duas transcrições."""
+    return ["".join(filter(str.isalnum, word.text.casefold())) or word.text for word in words]
+
+
 def _is_latin(char: str) -> bool:
     return char.isascii() and char.isalnum()
 

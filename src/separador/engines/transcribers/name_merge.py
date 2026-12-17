@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 
 from separador import config
 from separador.models import NameCorrection, Transcript, Word
-from separador.transcript_text import joined, replace_words
+from separador.transcript_text import comparison_keys, joined, replace_words
 from separador.word_match import find_term
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,8 @@ class _Region:
 def merge_names(base: Transcript, hinted: Transcript, names: Sequence[str]) -> Transcript:
     """`base` com os trechos de `hinted` em que há um dos nomes escrito de outro jeito."""
     words, hinted_words = base.words, hinted.words
-    matcher = SequenceMatcher(None, _keys(words), _keys(hinted_words), autojunk=False)
+    keys, hinted_keys = comparison_keys(words), comparison_keys(hinted_words)
+    matcher = SequenceMatcher(None, keys, hinted_keys, autojunk=False)
     opcodes = matcher.get_opcodes()
     places = [(index, position) for index, segment in enumerate(base.segments)
               for position in range(len(segment.words))]  # fmt: skip
@@ -67,11 +68,6 @@ def merge_names(base: Transcript, hinted: Transcript, names: Sequence[str]) -> T
             correction.time,
         )
     return Transcript(base.language, tuple(segments), tuple(reversed(corrections)))
-
-
-def _keys(words: Sequence[Word]) -> list[str]:
-    """Palavras sem maiúsculas nem pontuação, para comparar as duas transcrições."""
-    return ["".join(filter(str.isalnum, word.text.casefold())) or word.text for word in words]
 
 
 def _name_ranges(
