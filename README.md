@@ -40,6 +40,19 @@ vídeo ou áudio é enviado para a internet.
 A instalação é só para o seu usuário e não pede administrador. Para atualizar, instale a
 versão nova por cima. Depois de instalar, os arquivos baixados podem ser apagados.
 
+## Atualizações e privacidade
+
+O programa avisa quando sai uma versão nova, mas não baixa nem instala nada sozinho. Ao abrir,
+no máximo uma vez por dia, ele consulta a página de versões do repositório no GitHub. O pedido
+leva só o nome e a versão do programa; nenhum outro dado é enviado. Se houver versão nova,
+aparece uma faixa discreta no topo da janela, com **Ver novidades**, **Baixar** (abre a página
+da versão no navegador) e **Ignorar esta versão**. Ela nunca interrompe um processamento.
+
+Em **Configurações** há **Verificar atualizações agora** e a opção **Verificar atualizações
+automaticamente**, que desliga a consulta. Sem internet, nada acontece: a falha só fica no log.
+Na linha de comando, `separador atualizacoes` faz a mesma consulta; os outros comandos nunca
+consultam nada.
+
 ## Glossário de nomes e termos
 
 Nomes de personagens e lugares são o que o reconhecimento de fala mais erra, e a tradução às
@@ -114,6 +127,7 @@ separador glossarios
 separador glossarios importar witcher.csv --nome "The Witcher 3"
 separador glossarios exportar "The Witcher 3"
 separador hardware
+separador atualizacoes
 separador modelos
 separador modelos baixar --precisao maxima
 separador modelos baixar --precisao maxima --falantes

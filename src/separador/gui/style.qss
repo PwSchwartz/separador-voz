@@ -27,6 +27,22 @@ QLabel#appSubtitle {
     color: #A5ABB5;
 }
 
+/* Aviso de versão nova */
+QFrame#updateBanner {
+    background: #2A2214;
+    border: 1px solid #F2A33A;
+    border-radius: 10px;
+}
+QFrame#updateBanner QLabel {
+    background: transparent;
+    font-weight: 600;
+}
+QPushButton#bannerClose {
+    padding: 4px 10px;
+    background: transparent;
+    border: none;
+}
+
 /* Cartões */
 QFrame#card {
     background: #1A1D23;
@@ -163,7 +179,7 @@ QWidget#segmented QPushButton:checked {
 }
 
 /* Campos */
-QComboBox, QSpinBox, QPlainTextEdit {
+QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {
     background: #23272F;
     border: 1px solid #2A2E36;
     border-radius: 6px;

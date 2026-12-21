@@ -17,7 +17,7 @@ from separador.models import (
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "3.3.0"
+APP_VERSION: Final[str] = "3.4.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -27,6 +27,17 @@ APP_LICENSE_NAME: Final[str] = "GNU GPL versão 3 ou posterior"
 # LICENCAS-TERCEIROS.txt) e página de downloads (Releases).
 REPOSITORY_URL: Final[str] = "https://github.com/PwSchwartz/separador-voz"
 RELEASES_URL: Final[str] = f"{REPOSITORY_URL}/releases"
+# Aviso de versão nova: a última Release publicada, pela API pública do GitHub (sem login; ela
+# já deixa de fora rascunhos e pré-versões). Nada é baixado nem enviado além do pedido em si.
+UPDATE_API_URL: Final[str] = (
+    REPOSITORY_URL.replace("https://github.com/", "https://api.github.com/repos/")
+    + "/releases/latest"
+)
+UPDATE_TIMEOUT_SECONDS: Final[float] = 5.0
+# Na interface, a verificação automática acontece no máximo uma vez neste intervalo.
+UPDATE_CHECK_INTERVAL_HOURS: Final[float] = 24.0
+# Identificação no pedido: só o nome e a versão do aplicativo (sem espaços, como pede o HTTP).
+UPDATE_USER_AGENT: Final[str] = f"{APP_NAME.replace(' ', '')}/{APP_VERSION} (+{REPOSITORY_URL})"
 # Na pasta do app empacotado, ao lado dos executáveis (copiados pelo packaging/licencas.py).
 APP_LICENSE_FILENAME: Final[str] = "LICENSE.txt"
 THIRD_PARTY_NOTICES_FILENAME: Final[str] = "LICENCAS-TERCEIROS.txt"
@@ -298,7 +309,7 @@ CORRUPTED_BACKUP_SUFFIX: Final[str] = ".bak"
 PREFERENCES_ENCODING: Final[str] = "utf-8"
 # Leitura aceita BOM (o arquivo pode ter sido editado no Bloco de Notas).
 PREFERENCES_READ_ENCODING: Final[str] = "utf-8-sig"
-PREFERENCES_SCHEMA_VERSION: Final[int] = 1  # aumente ao mudar o formato (e crie a migração)
+PREFERENCES_SCHEMA_VERSION: Final[int] = 2  # aumente ao mudar o formato (e crie a migração)
 # Espera depois da última mudança na tela antes de gravar (evita gravar a cada clique).
 PREFERENCES_SAVE_DELAY_MS: Final[int] = 500
 

@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 3.3.0 (passo 3.2, parte 3: painel de falantes). **Próximo passo:** a definir.
+**Versão atual:** 3.4.0 (passo 3.4: aviso de versão nova). **Próximo passo:** a definir.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -71,6 +71,9 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
   - Palavra solta (`stray_words.py`): o detector de voz cola as falas, e uma palavra na emenda cai na fala anterior, às vezes minutos antes. Ela só muda de lugar com duas provas: quase não há voz onde está e é ouvida junto da frase. Não usar só a voz: assim, 17 de 47 palavras ditas mesmo isoladas mudariam de lugar (com as duas, 2).
   - Trecho sem pontuação (`punctuation.py`): cada janela de 30 s começa sem contexto e às vezes sai toda em minúsculas. O trecho é ouvido de novo com um texto já pontuado do vídeo como contexto, e dali só vêm a pontuação e as maiúsculas, nunca palavras ou tempos. Se não adiantar, pausas de 1 s viram fim de frase.
   - Não ligar `condition_on_previous_text` no áudio inteiro: o estilo ruim passa para as janelas seguintes (26 de 383 ruins, contra 32 de 378 sem ele) e algumas falas mudam ou somem.
+- **Aviso de versão nova** (`updates.py`, sem dependência nova: `urllib`): só a API pública `releases/latest` do repositório, sem login, com timeout de 5 s e User-Agent com nome e versão. Só avisa, nunca baixa. Qualquer falha vira "não foi possível verificar", só no log.
+  - A GUI verifica ao abrir, no máximo a cada 24 h, se a opção estiver ligada (preferências versão 2: `check_updates`, `last_update_check`, `ignored_version`). O autoteste do build não verifica, para o build não depender da internet. A CLI só verifica com `separador atualizacoes`.
+  - A faixa nunca abre diálogo sozinha. Verificar pelo menu mostra a versão nova mesmo se tiver sido ignorada. "Restaurar configurações padrão" mantém a data da verificação e a versão ignorada.
 - **Modelos fixados:** revisão (commit completo), tamanho e SHA-256 de cada arquivo ficam em `config.py` (`DEMUCS_PIN`, `WHISPER_PINS`, `HY_MT_PINS`, `NEMOTRON_PIN`, `CAMPPLUS_PIN`), porque o modelo ou a licença podem mudar. Só a loja (`engines/model_store.py`) baixa, e confere; os motores abrem a pasta da revisão fixada e nunca baixam. Trocar a revisão de um modelo exige conferir a licença.
 - **Japonês e chinês:** sem espaços entre palavras, máximo de 13 e 16 caracteres por linha, quebra entre expressões (BudouX) e nenhuma linha começando com pontuação de fechamento. O coreano mantém os espaços e as regras gerais, com máximo de 16 caracteres por linha. Ver `subtitles/unspaced.py`.
 
@@ -84,5 +87,5 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
 - **Threads da GUI (2.1):** o `finished` de uma QThread chega antes de ela terminar, e apagá-la nessa hora derruba o programa. Criar sem pai e liberar sempre com `release_thread` (`gui/controller.py`).
 - **Hardware em cache:** `detect_hardware` guarda o resultado; para medir a VRAM de novo, chamar `clear_hardware_cache` antes.
 - **PATH no build:** o PyInstaller pode pegar DLLs de outros programas, como o OpenSSL do Git, e quebrar o app. O `separador.spec` recusa binários de fora do ambiente; não afrouxar essa checagem.
-- **Testes e builds nunca abrem janelas nem esperam clique.** O Inno Setup abre diálogos mesmo em `/VERYSILENT`: usar o `Invoke-Smoke` do `build.ps1`, que encerra o processo se surgir uma janela.
+- **Testes e builds nunca abrem janelas nem esperam clique.** O Inno Setup abre diálogos mesmo em `/VERYSILENT`: usar o `Invoke-Smoke` do `build.ps1`, que encerra o processo se surgir uma janela. Todo método novo de `Dialogs` precisa de uma versão no `FakeDialogs` (`tests/gui_fakes.py`): sem ela, o teste abre o diálogo de verdade e trava.
 - **Dados do usuário:** testes não podem tocar nas preferências nem nos modelos em `%LOCALAPPDATA%\Separador de Voz e Legendas`.

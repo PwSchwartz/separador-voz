@@ -1,6 +1,8 @@
 """Janela principal: monta os cartões e liga os widgets ao controller."""
 
 import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QSize, Qt, QTimer
@@ -40,6 +42,7 @@ from separador.gui.controller import (
 from separador.gui.dialogs import Dialogs
 from separador.gui.speakers_panel import SpeakersPanel
 from separador.gui.translate_dialog import TranslateOptions
+from separador.gui.update_banner import UpdateBanner
 from separador.gui.widgets import (
     Card,
     DropArea,
@@ -67,6 +70,8 @@ from separador.models import (
     ProgressEvent,
     SubtitleRules,
     TranslationQuality,
+    UpdateCheck,
+    UpdateStatus,
 )
 from separador.preferences import (
     OutputMode,
@@ -77,6 +82,7 @@ from separador.preferences import (
 from separador.saved_jobs import load_job, output_folder_of
 from separador.subtitle_rebuild import SubtitleRebuilder, SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
+from separador.updates import is_check_due
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +139,7 @@ class MainWindow(QMainWindow):
         glossaries: GlossaryStore | None = None,
         rebuilder: SubtitleRebuildRunner | None = None,
         player: ClipPlayer | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
@@ -145,6 +152,10 @@ class MainWindow(QMainWindow):
         self._rebuilder = rebuilder or SubtitleRebuilder()
         self._player = player or SystemClipPlayer()
         self.speakers_panel: SpeakersPanel | None = None
+        self._now = clock
+        self._last_update_check: datetime | None = None
+        self._ignored_version: str | None = None
+        self._update: UpdateCheck | None = None  # a versão nova mostrada na faixa
         self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
@@ -180,6 +191,8 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(28, 22, 28, 28)
         layout.setSpacing(18)
+        self.update_banner = UpdateBanner()
+        layout.addWidget(self.update_banner)
         layout.addWidget(self._build_header())
         self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.columns.setSpacing(18)
@@ -234,6 +247,11 @@ class MainWindow(QMainWindow):
         self.models_action = menu.addAction("Modelos…")
         self.open_logs_action = menu.addAction("Abrir pasta de logs")
         self.open_logs_action.setEnabled(self._log_path is not None)
+        menu.addSeparator()
+        self.check_updates_action = menu.addAction("Verificar atualizações agora")
+        self.auto_updates_action = menu.addAction("Verificar atualizações automaticamente")
+        self.auto_updates_action.setCheckable(True)
+        self.auto_updates_action.setChecked(True)
         menu.addSeparator()
         self.about_action = menu.addAction("Sobre")
         self.settings_button.setMenu(menu)
@@ -441,6 +459,11 @@ class MainWindow(QMainWindow):
         self.open_job_action.triggered.connect(self._open_job)
         self.open_logs_action.triggered.connect(self._open_logs)
         self.about_action.triggered.connect(self._show_about)
+        self.check_updates_action.triggered.connect(self._check_updates_now)
+        self.auto_updates_action.toggled.connect(self.schedule_save)
+        self.update_banner.notes_requested.connect(self._show_release_notes)
+        self.update_banner.download_requested.connect(self._download_update)
+        self.update_banner.ignore_requested.connect(self._ignore_update)
         self.process_button.clicked.connect(self._process)
         self.cancel_button.clicked.connect(self._cancel)
         self.open_folder_button.clicked.connect(self._open_folder)
@@ -461,6 +484,7 @@ class MainWindow(QMainWindow):
         controller.failed.connect(self._on_failed)
         controller.cancelled.connect(self._on_cancelled)
         controller.busy_changed.connect(self._on_busy_changed)
+        controller.update_checked.connect(self._on_update_checked)
 
     def _connect_preference_changes(self) -> None:
         """Qualquer opção alterada agenda a gravação das preferências."""
@@ -813,6 +837,9 @@ class MainWindow(QMainWindow):
             self._last_open_dir = prefs.last_open_dir
             self._fixed_dir = prefs.fixed_output_dir
             self._apply_output_mode(prefs.output_mode)
+            self.auto_updates_action.setChecked(prefs.check_updates)
+            self._last_update_check = prefs.last_update_check
+            self._ignored_version = prefs.ignored_version
         finally:
             self._applying = False
         self._reset_progress()
@@ -845,6 +872,9 @@ class MainWindow(QMainWindow):
             fixed_output_dir=self._fixed_dir,
             last_open_dir=self._last_open_dir,
             window_geometry=encode_geometry(self.current_geometry()),
+            check_updates=self.auto_updates_action.isChecked(),
+            last_update_check=self._last_update_check,
+            ignored_version=self._ignored_version,
         )
 
     def _remember_outputs(self) -> None:
@@ -869,7 +899,13 @@ class MainWindow(QMainWindow):
 
     def _restore_defaults(self) -> None:
         if self._dialogs.confirm_restore_defaults(self):
-            self.apply_options(UserPreferences())
+            # A data da última verificação e a versão ignorada não são opções: ficam.
+            self.apply_options(
+                UserPreferences(
+                    last_update_check=self._last_update_check,
+                    ignored_version=self._ignored_version,
+                )
+            )
             self.save_now()
 
     def _show_about(self) -> None:
@@ -903,6 +939,47 @@ class MainWindow(QMainWindow):
             glossary=state.glossary.name if state.glossary is not None else None,
         )
         self._dialogs.show_translate(self, self._subtitle_translator, options, self._log_path)
+
+    # --- Versão nova ---------------------------------------------------------------------
+
+    def start_update_check(self) -> None:
+        """Ao abrir: verifica em segundo plano, se ligado e se a última foi há mais de 24 h."""
+        if self.auto_updates_action.isChecked() and is_check_due(
+            self._last_update_check, self._now()
+        ):
+            self._controller.check_updates(manual=False)
+
+    def _check_updates_now(self) -> None:
+        self._controller.check_updates(manual=True)
+
+    def _on_update_checked(self, result: object, manual: bool) -> None:
+        assert isinstance(result, UpdateCheck)
+        if result.status is not UpdateStatus.FAILED:
+            self._last_update_check = self._now()
+            self.schedule_save()
+        newer = result.status is UpdateStatus.NEWER and result.version is not None
+        if newer and (manual or result.version != self._ignored_version):
+            self._update = result
+            self.update_banner.show_version(result.version or "")
+        if manual:
+            self._dialogs.show_update_result(self, result)
+
+    def _show_release_notes(self) -> None:
+        update = self._update
+        if update is not None and self._dialogs.show_release_notes(
+            self, update.version or "", update.notes
+        ):
+            self._download_update()
+
+    def _download_update(self) -> None:
+        if self._update is not None and self._update.url is not None:
+            self._dialogs.open_url(self._update.url)
+
+    def _ignore_update(self) -> None:
+        if self._update is not None:
+            self._ignored_version = self._update.version
+            self.schedule_save()
+        self.update_banner.hide()
 
     def _open_logs(self) -> None:
         if self._log_path is not None:

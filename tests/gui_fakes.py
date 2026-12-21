@@ -32,6 +32,7 @@ from separador.models import (
     StepName,
     SubtitleTranslationJob,
     SubtitleTranslationResult,
+    UpdateCheck,
 )
 from separador.subtitle_rebuild import SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner
@@ -197,6 +198,10 @@ class FakeDialogs(Dialogs):
         self.job_folder: Path | None = None
         self.job_folder_starts: list[Path | None] = []
         self.speakers_shown: list[tuple[Path, SavedJob]] = []
+        self.update_results: list[UpdateCheck] = []
+        self.release_notes: list[tuple[str, str]] = []
+        self.download_from_notes = False
+        self.urls: list[str] = []
 
     def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
         self.video_starts.append(start)
@@ -267,6 +272,16 @@ class FakeDialogs(Dialogs):
 
     def open_file(self, path: Path) -> None:
         self.opened.append(path)
+
+    def show_update_result(self, parent: QWidget, check: UpdateCheck) -> None:
+        self.update_results.append(check)
+
+    def show_release_notes(self, parent: QWidget, version: str, notes: str) -> bool:
+        self.release_notes.append((version, notes))
+        return self.download_from_notes
+
+    def open_url(self, url: str) -> None:
+        self.urls.append(url)
 
     def choose_job_folder(self, parent: QWidget, start: Path | None) -> Path | None:
         self.job_folder_starts.append(start)

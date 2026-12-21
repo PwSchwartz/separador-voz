@@ -139,6 +139,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     window.show_window()
     controller.check_hardware()
+    if not autotest:  # o autoteste do build não acessa a internet
+        window.start_update_check()
     logger.info("Interface gráfica aberta%s.", " (autoteste)" if autotest else "")
     try:
         return app.exec()

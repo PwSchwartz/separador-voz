@@ -323,6 +323,9 @@ def test_settings_menu_actions(open_window: WindowFactory) -> None:
         ("Modelos…", False),
         ("Abrir pasta de logs", False),
         ("", True),
+        ("Verificar atualizações agora", False),
+        ("Verificar atualizações automaticamente", False),
+        ("", True),
         ("Sobre", False),
     ]
 

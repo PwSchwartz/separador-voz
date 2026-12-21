@@ -8,8 +8,10 @@ dependem de cada vídeo. A CLI não usa as preferências.
 
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, TypeVar
@@ -60,6 +62,9 @@ class UserPreferences:
     fixed_output_dir: Path | None = None
     last_open_dir: Path | None = None  # pasta do último "Escolher arquivo"
     window_geometry: str | None = None  # texto opaco: só a interface sabe interpretar
+    check_updates: bool = True  # procurar versão nova ao abrir (no máximo uma vez por dia)
+    last_update_check: datetime | None = None  # com fuso horário
+    ignored_version: str | None = None  # versão nova que o usuário pediu para não avisar
     schema_version: int = config.PREFERENCES_SCHEMA_VERSION
 
 
@@ -127,10 +132,14 @@ def _schema_version(data: RawPreferences) -> int:
     )
 
 
-# Migrações do formato: versão n → n+1. A versão 1 é a primeira, então ainda não há
-# nenhuma; ao criar a versão 2, acrescente aqui `1: _from_v1` e aumente
-# PREFERENCES_SCHEMA_VERSION.
-MIGRATIONS: dict[int, Migration] = {}
+def _from_v1(data: RawPreferences) -> RawPreferences:
+    """Versão 1 → 2 (passo 3.4): o aviso de versão nova, ligado e sem verificação feita."""
+    return {"check_updates": True, "last_update_check": None, "ignored_version": None, **data}
+
+
+# Migrações do formato: versão n → n+1. Ao mudar o formato, acrescente a da versão atual e
+# aumente PREFERENCES_SCHEMA_VERSION.
+MIGRATIONS: dict[int, Migration] = {1: _from_v1}
 
 
 def preferences_from_dict(data: Mapping[str, Any]) -> UserPreferences:
@@ -164,6 +173,9 @@ def preferences_from_dict(data: Mapping[str, Any]) -> UserPreferences:
         fixed_output_dir=fixed_output_dir,
         last_open_dir=reader.read("last_open_dir", _optional(_path), None),
         window_geometry=reader.read("window_geometry", _optional(_text), None),
+        check_updates=reader.read("check_updates", _bool, defaults.check_updates),
+        last_update_check=reader.read("last_update_check", _optional(_moment), None),
+        ignored_version=reader.read("ignored_version", _optional(_version), None),
     )
 
 
@@ -224,6 +236,19 @@ def _path(value: object) -> Path:
 def _language(value: object) -> str:
     if _text(value) not in config.SPOKEN_LANGUAGES:
         raise ValueError("idioma não oferecido na interface")
+    return _text(value)
+
+
+def _moment(value: object) -> datetime:
+    moment = datetime.fromisoformat(_text(value))
+    if moment.tzinfo is None:
+        raise ValueError("data sem fuso horário")
+    return moment
+
+
+def _version(value: object) -> str:
+    if not re.fullmatch(r"\d+(\.\d+)*", _text(value)):
+        raise ValueError("número de versão inválido")
     return _text(value)
 
 
@@ -291,6 +316,11 @@ def preferences_to_dict(prefs: UserPreferences) -> RawPreferences:
         "fixed_output_dir": _path_text(prefs.fixed_output_dir),
         "last_open_dir": _path_text(prefs.last_open_dir),
         "window_geometry": prefs.window_geometry,
+        "check_updates": prefs.check_updates,
+        "last_update_check": (
+            None if prefs.last_update_check is None else prefs.last_update_check.isoformat()
+        ),
+        "ignored_version": prefs.ignored_version,
     }
 
 

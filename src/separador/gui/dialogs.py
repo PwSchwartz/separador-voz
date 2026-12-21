@@ -28,8 +28,9 @@ from separador.gui.glossaries_dialog import GlossariesDialog
 from separador.gui.models_dialog import ModelsDialog
 from separador.gui.speakers_panel import SpeakersDialog
 from separador.gui.translate_dialog import TranslateDialog, TranslateOptions
+from separador.gui.update_banner import ReleaseNotesDialog
 from separador.model_manager import ModelManager
-from separador.models import SavedJob
+from separador.models import SavedJob, UpdateCheck, UpdateStatus
 from separador.subtitle_rebuild import SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner
 
@@ -83,6 +84,22 @@ class ErrorDialog(QDialog):
 
 
 NOTICES_LINK = "licencas-de-terceiros"
+PRIVACY_NOTE = (
+    "Atualizações: para avisar de uma versão nova, o aplicativo só consulta a página de "
+    "versões do GitHub, sem enviar outros dados. Dá para desligar em Configurações."
+)
+UPDATE_RESULTS: dict[UpdateStatus, str] = {
+    UpdateStatus.NEWER: "Nova versão {version} disponível. Veja o aviso no topo da janela.",
+    UpdateStatus.CURRENT: "Você está na versão mais recente ({current}).",
+    UpdateStatus.FAILED: (
+        "Não foi possível verificar. Confira a conexão com a internet e tente mais tarde."
+    ),
+}
+
+
+def update_result_text(check: UpdateCheck) -> str:
+    """O que a verificação pedida pelo usuário encontrou."""
+    return UPDATE_RESULTS[check.status].format(version=check.version, current=config.APP_VERSION)
 
 
 def about_texts() -> list[str]:
@@ -92,6 +109,7 @@ def about_texts() -> list[str]:
         f"Versão {config.APP_VERSION}",
         f"{config.APP_DESCRIPTION}.",
         f"Licença: {config.APP_LICENSE_NAME} ({config.APP_LICENSE}).",
+        PRIVACY_NOTE,
     ]
 
 
@@ -295,6 +313,19 @@ class Dialogs:
 
     def show_about(self, parent: QWidget, notices: Path | None) -> None:
         AboutDialog(notices, self.open_file, parent).exec()
+
+    def show_update_result(self, parent: QWidget, check: UpdateCheck) -> None:
+        """O resultado de "Verificar atualizações agora"."""
+        QMessageBox.information(parent, "Verificar atualizações", update_result_text(check))
+
+    def show_release_notes(self, parent: QWidget, version: str, notes: str) -> bool:
+        """As notas da versão nova; True se o usuário pediu para baixar."""
+        dialog = ReleaseNotesDialog(version, notes, parent)
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def open_url(self, url: str) -> None:
+        """Abre a página no navegador padrão."""
+        QDesktopServices.openUrl(QUrl(url))
 
     def open_folder(self, folder: Path) -> None:
         """Abre a pasta no Explorador de Arquivos (ou no gerenciador do sistema)."""

@@ -69,6 +69,8 @@ from separador.models import (
     SubtitleTranslationJob,
     SubtitleTranslationResult,
     TranslationQuality,
+    UpdateCheck,
+    UpdateStatus,
 )
 from separador.pipeline import (
     REPORTED_TO_CALLER,
@@ -81,6 +83,7 @@ from separador.saved_jobs import load_job, output_folder_of
 from separador.steps.download_models import download_message
 from separador.subtitle_rebuild import SubtitleRebuilder, SubtitleRebuildRunner, summaries_of
 from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
+from separador.updates import check_for_update
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +114,8 @@ subtitle_translator_factory: Callable[[], SubtitleTranslationRunner] = SubtitleT
 glossary_store_factory: Callable[[], GlossaryStore] = GlossaryStore
 # E para refazer as legendas de uma pasta já processada (`separador refazer`).
 subtitle_rebuilder_factory: Callable[[], SubtitleRebuildRunner] = SubtitleRebuilder
+# E para a consulta à página de versões (`separador atualizacoes`).
+update_checker: Callable[[], UpdateCheck] = check_for_update
 
 
 class PrecisionOption(StrEnum):
@@ -514,6 +519,33 @@ def rebuild(
         show_error(console, error, details, log_path)
         raise typer.Exit(config.EXIT_ERROR) from error
     show_rebuild(console, result)
+
+
+@app.command("atualizacoes")
+def updates() -> None:
+    """Verifica se há uma versão nova (só consulta a página de versões do GitHub)."""
+    console = Console()
+    setup_logging(console, details=False)
+    with console.status("Consultando a página de versões…"):
+        result = update_checker()
+    if result.status is UpdateStatus.NEWER:
+        console.print(
+            Text.assemble(
+                (f"Nova versão {result.version} disponível", "bold green"),
+                f" (esta é a {config.APP_VERSION}).",
+            )
+        )
+        console.print(Text(f"Novidades e download: {result.url}"))
+    elif result.status is UpdateStatus.CURRENT:
+        console.print(f"Você está na versão mais recente ({config.APP_VERSION}).")
+    else:
+        console.print(
+            Text(
+                "Não foi possível verificar. Confira a conexão com a internet e tente mais tarde.",
+                "yellow",
+            )
+        )
+        raise typer.Exit(config.EXIT_ERROR)
 
 
 @app.command("faixas")

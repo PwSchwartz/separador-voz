@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,9 @@ CUSTOM = UserPreferences(
     fixed_output_dir=Path("D:/Vídeos/Saída"),
     last_open_dir=Path("D:/Gravações"),
     window_geometry="AdnQywADAAA=",
+    check_updates=False,
+    last_update_check=datetime(2026, 12, 20, 9, 30, tzinfo=UTC),
+    ignored_version="3.5.0",
 )
 
 
@@ -166,6 +170,9 @@ INVALID_VALUES: dict[str, list[object]] = {
     "fixed_output_dir": [7, "", "   ", ["D:/"]],
     "last_open_dir": [[], 3, ""],
     "window_geometry": [3, {"x": 1}],
+    "check_updates": ["sim", 0, None],
+    "last_update_check": ["ontem", "2026-12-20T09:30:00", 5],
+    "ignored_version": ["", "v3.5.0", "três", 3],
 }
 CASES = [(name, value) for name, values in INVALID_VALUES.items() for value in values]
 
@@ -277,9 +284,28 @@ def test_newer_version_keeps_the_known_fields(path: Path, caplog: pytest.LogCapt
     assert "mais nova" in caplog.text
 
 
-def test_there_is_no_migration_for_the_first_version() -> None:
-    assert config.PREFERENCES_SCHEMA_VERSION == 1
-    assert preferences.MIGRATIONS == {}
+def test_version_1_file_gets_the_update_options(path: Path) -> None:
+    """Arquivo gravado pela versão 3.3 (formato 1), antes do aviso de versão nova."""
+    version_1 = {
+        key: value
+        for key, value in custom_dict().items()
+        if key not in ("check_updates", "last_update_check", "ignored_version")
+    }
+    write_json(path, {**version_1, "schema_version": 1})
+    loaded = load_preferences(path)
+    assert loaded.check_updates is True
+    assert (loaded.last_update_check, loaded.ignored_version) == (None, None)
+    assert loaded.precision is CUSTOM.precision  # o resto fica como estava
+    assert loaded.window_geometry == CUSTOM.window_geometry
+    assert loaded.schema_version == 2
+    assert preferences.MIGRATIONS[1](version_1)["check_updates"] is True
+    assert config.PREFERENCES_SCHEMA_VERSION == 2
+
+
+def test_last_check_keeps_its_time_zone(path: Path) -> None:
+    moment = datetime(2026, 12, 20, 6, 30, tzinfo=timezone(timedelta(hours=-3)))
+    save_preferences(UserPreferences(last_update_check=moment), path)
+    assert load_preferences(path).last_update_check == moment
 
 
 # --- Gravação atômica -------------------------------------------------------------------------

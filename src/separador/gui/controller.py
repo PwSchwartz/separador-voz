@@ -27,8 +27,11 @@ from separador.models import (
     StepName,
     SubtitleRules,
     TranslationQuality,
+    UpdateCheck,
+    UpdateStatus,
 )
 from separador.pipeline import Pipeline, PipelineRunner, inspect_media, planned_steps
+from separador.updates import check_for_update
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,7 @@ _DEFAULT_RULES = SubtitleRules()
 HardwareDetector = Callable[[], HardwareInfo]
 DeviceChooser = Callable[[Device, Precision, HardwareInfo], DeviceDecision]
 MediaInspector = Callable[[Path], MediaInfo]
+UpdateChecker = Callable[[], UpdateCheck]
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +169,7 @@ class Controller(QObject):
     failed = Signal(object)  # SeparadorError
     cancelled = Signal()
     busy_changed = Signal(bool)
+    update_checked = Signal(object, bool)  # UpdateCheck, pedida pelo usuário
 
     def __init__(
         self,
@@ -173,6 +178,7 @@ class Controller(QObject):
         device_chooser: DeviceChooser = choose_device,
         media_inspector: MediaInspector = inspect_media,
         parent: QObject | None = None,
+        update_checker: UpdateChecker = check_for_update,
     ) -> None:
         super().__init__(parent)
         self._pipeline_factory = pipeline_factory
@@ -180,6 +186,8 @@ class Controller(QObject):
         self._detect_hardware = hardware_detector
         self._choose_device = device_chooser
         self._inspect_media = media_inspector
+        self._check_for_update = update_checker
+        self._checking_updates = False
         self._tasks: set[BackgroundTask] = set()
         self._worker: PipelineWorker | None = None
         self._cancel: CancelToken | None = None
@@ -219,6 +227,28 @@ class Controller(QObject):
         if self.hardware is None:
             return None
         return natural_translation_problem(device, self.hardware)
+
+    # --- Versão nova -------------------------------------------------------------------
+
+    @property
+    def checking_updates(self) -> bool:
+        return self._checking_updates
+
+    def check_updates(self, manual: bool) -> None:
+        """Consulta a página de versões em segundo plano; uma consulta por vez."""
+        if self._checking_updates:
+            return
+        self._checking_updates = True
+
+        def done(result: object) -> None:
+            self._checking_updates = False
+            self.update_checked.emit(result, manual)
+
+        def failed(error: object) -> None:  # o verificador não lança; isto é proteção
+            logger.warning("Falha ao verificar a versão nova: %s", error)
+            done(UpdateCheck(UpdateStatus.FAILED))
+
+        self._run_task(self._check_for_update, done, failed)
 
     # --- Vídeo -------------------------------------------------------------------------
 

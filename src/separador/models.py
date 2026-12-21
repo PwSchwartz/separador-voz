@@ -402,6 +402,24 @@ class JobResult:
         return tuple(sorted({speaker for cue in self.cues for speaker in cue.speakers}))
 
 
+class UpdateStatus(StrEnum):
+    """Resultado da consulta à página de versões."""
+
+    NEWER = auto()  # há uma versão mais nova
+    CURRENT = auto()  # esta já é a mais recente
+    FAILED = auto()  # não foi possível verificar
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateCheck:
+    """O que a consulta encontrou: `version`, `url` e `notes` são os da última Release."""
+
+    status: UpdateStatus
+    version: str | None = None
+    url: str | None = None
+    notes: str = ""
+
+
 @dataclass(frozen=True, slots=True)
 class SpeakerChoices:
     """O que o usuário escolheu para cada pessoa no painel de falantes.
