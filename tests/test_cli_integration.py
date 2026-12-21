@@ -38,7 +38,9 @@ def test_cli_processes_synthetic_video(tmp_path: Path) -> None:
     assert completed.returncode == config.EXIT_OK, stdout + completed.stderr.decode("utf-8")
 
     folder = output_dir / "Gameplay teste"
-    assert {p.name for p in folder.iterdir()} == {"voz.wav", "fundo.wav", "legenda.srt"}
+    names = {p.name for p in folder.iterdir()}
+    assert names == {"voz.wav", "fundo.wav", "legenda.srt", config.SAVED_JOB_DIRNAME}
+    assert (folder / config.SAVED_JOB_DIRNAME / config.SAVED_JOB_FILENAME).is_file()
     found = words_in_srt(folder / "legenda.srt")
     assert len(found & EXPECTED_WORDS) >= 6, f"palavras na legenda: {sorted(found)}"
     assert "voz.wav, fundo.wav, legenda.srt" in stdout

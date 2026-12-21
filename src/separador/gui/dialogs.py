@@ -23,10 +23,14 @@ from PySide6.QtWidgets import (
 from separador import config
 from separador.errors import SeparadorError
 from separador.glossaries.store import GlossaryStore
+from separador.gui.clip_player import ClipPlayer
 from separador.gui.glossaries_dialog import GlossariesDialog
 from separador.gui.models_dialog import ModelsDialog
+from separador.gui.speakers_panel import SpeakersDialog
 from separador.gui.translate_dialog import TranslateDialog, TranslateOptions
 from separador.model_manager import ModelManager
+from separador.models import SavedJob
+from separador.subtitle_rebuild import SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner
 
 CSV_FILTER = "Planilha CSV (*.csv)"
@@ -162,6 +166,29 @@ class Dialogs:
             parent, "Escolher a pasta de saída", str(start or "")
         )
         return Path(name) if name else None
+
+    def choose_job_folder(self, parent: QWidget, start: Path | None) -> Path | None:
+        """A pasta de saída de um vídeo já processado."""
+        name = QFileDialog.getExistingDirectory(
+            parent, "Abrir trabalho anterior: a pasta de saída do vídeo", str(start or "")
+        )
+        return Path(name) if name else None
+
+    def show_speakers(
+        self,
+        parent: QWidget,
+        folder: Path,
+        job: SavedJob,
+        rebuilder: SubtitleRebuildRunner,
+        player: ClipPlayer,
+        log_path: Path | None,
+    ) -> None:
+        """O painel de falantes de um trabalho já processado."""
+
+        def show_error(dialog: QWidget, error: SeparadorError) -> None:
+            self.show_error(dialog, error, log_path)
+
+        SpeakersDialog(folder, job, rebuilder, player, show_error, parent).exec()
 
     def show_error(self, parent: QWidget, error: SeparadorError, log_path: Path | None) -> None:
         ErrorDialog(error, log_path, parent).exec()

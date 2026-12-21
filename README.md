@@ -81,6 +81,23 @@ gameplay real: música, efeitos na voz e gritos podem confundir o reconhecimento
 e, num processador recente, acrescenta cerca de 20 segundos para cada 10 minutos de vídeo. Se a
 separação falhar, a legenda é gravada do jeito de sempre, com um aviso.
 
+### Painel de falantes
+
+Depois do processamento, o cartão **Falantes** lista cada pessoa com o tempo de fala, o número
+de falas e um botão **Ouvir**, que toca dois ou três trechos curtos da voz dela. Nele dá para:
+
+- desmarcar **Na legenda** para tirar a pessoa da legenda (inclusive das linhas com travessão);
+- dar um nome, com clique duplo na coluna **Nome**;
+- selecionar duas pessoas ou mais e **Juntar**, quando uma mesma voz foi dividida em duas
+  (**Separar** desfaz);
+- marcar **Mostrar o nome de quem fala**, que escreve o nome no começo da fala sempre que muda
+  a pessoa, como em `[Thom] Olá.`, útil para quem não ouve o vídeo.
+
+**Refazer legendas** grava a `legenda.srt` (e a traduzida) de novo, sem processar o áudio. As
+escolhas ficam guardadas na pasta oculta `.separador`, dentro da pasta de saída do vídeo; para
+voltar a um vídeo processado antes, use **Configurações → Abrir trabalho anterior…** e escolha a
+pasta de saída dele.
+
 ## Linha de comando
 
 O instalador oferece adicionar o comando `separador` ao PATH:
@@ -91,6 +108,8 @@ separador processar "minha gravação.mkv" --traduzir pt
 separador processar "minha gravação.mkv" --traduzir pt --glossario "The Witcher 3"
 separador processar "minha gravação.mkv" --separar-falantes
 separador traduzir legenda.srt --para pt
+separador falantes "minha gravação"
+separador refazer "minha gravação" --excluir 2,5 --juntar 3+7 --nome 1=Thom --mostrar-nomes
 separador glossarios
 separador glossarios importar witcher.csv --nome "The Witcher 3"
 separador glossarios exportar "The Witcher 3"
@@ -111,6 +130,12 @@ Traduzir legenda existente…**. Os idiomas são português (`pt`), inglês (`en
 (`es`), japonês (`ja`), francês (`fr`), alemão (`de`), italiano (`it`), coreano (`ko`),
 chinês (`zh`) e russo (`ru`). `--traducao-natural` usa o modelo maior, mais lento e mais
 natural.
+
+`separador falantes` lista as pessoas de um vídeo já processado (a pasta é a de saída dele), e
+`separador refazer` refaz as legendas sem processar o áudio: `--excluir` tira pessoas,
+`--juntar` (que pode se repetir) junta vozes que são de uma pessoa só, `--nome` dá nomes e
+`--mostrar-nomes` escreve o nome de quem fala. Valem só as escolhas da linha de comando: as
+feitas antes, na janela ou aqui, são substituídas.
 
 `--glossario`, em `processar` e em `traduzir`, aceita o nome de um glossário ou um arquivo
 `.csv`. `separador glossarios` lista os que existem; `importar` e `exportar` só substituem algo

@@ -17,7 +17,7 @@ from separador.models import (
 APP_NAME: Final[str] = "Separador de Voz e Legendas"
 # Única fonte da versão: instalador, executáveis, janela e "Sobre" leem daqui (o
 # pyproject.toml repete o valor, conferido por tests/test_config.py).
-APP_VERSION: Final[str] = "3.2.1"
+APP_VERSION: Final[str] = "3.3.0"
 APP_DESCRIPTION: Final[str] = "Separa a voz do fundo em gravações de jogos e gera legendas .srt"
 # Licença do app (SPDX, a mesma do pyproject.toml). É GPL porque o PyAV, usado pelo
 # faster-whisper, traz o libx264 e o libx265 (GPL); ver packaging/LICENCAS-TERCEIROS.txt.
@@ -330,6 +330,21 @@ KEEP_WORK_FILES: Final[bool] = False
 RELEASE_MODELS_BETWEEN_STEPS: Final[bool] = True
 # Pasta de trabalho temporária, criada (oculta) dentro da pasta de saída de cada vídeo.
 WORK_DIRNAME: Final[str] = ".trabalho"
+# Trabalho salvo para refazer as legendas sem processar o áudio de novo: uma pasta oculta dentro
+# da pasta de saída, com o trabalho.json e alguns trechos curtos da voz de cada pessoa.
+SAVED_JOB_DIRNAME: Final[str] = ".separador"
+SAVED_JOB_FILENAME: Final[str] = "trabalho.json"
+SAVED_JOB_FORMAT_VERSION: Final[int] = 1
+SPEAKER_CLIP_FILENAME: Final[str] = "pessoa_{}.wav"
+# Trechos para ouvir cada pessoa: até tantos, de falas com pelo menos este tempo, cortados no
+# máximo e separados por um silêncio (segundos).
+SPEAKER_CLIPS: Final[int] = 3
+# Uma fala termina quando muda a pessoa ou depois de uma pausa assim (segundos).
+SPEAKER_UTTERANCE_PAUSE_SECONDS: Final[float] = 1.0
+SPEAKER_CLIP_MIN_SECONDS: Final[float] = 0.8
+SPEAKER_CLIP_MAX_SECONDS: Final[float] = 3.5
+SPEAKER_CLIP_GAP_SECONDS: Final[float] = 0.4
+SPEAKER_CLIP_MARGIN_SECONDS: Final[float] = 0.15
 
 # Arquivos SRT
 # Gravação em UTF-8 com BOM e fim de linha CRLF: assim o Vegas e outros programas do
@@ -629,6 +644,24 @@ SUBTITLE_LANGUAGE_DIALOGUE_DASH: Final[dict[str, str | None]] = {
     "zh": "-",
     "ja": None,
 }
+# Nome de quem fala no começo da fala (legenda para surdos e ensurdecidos), conforme os guias
+# da Netflix: entre colchetes, sem dois-pontos; em japonês, entre parênteses largos. Só aparece
+# quando muda quem fala. Sem nome dado pelo usuário, vale o genérico do idioma, com o número.
+SPEAKER_LABEL_FORMAT: Final[str] = "[{}] "
+SPEAKER_LANGUAGE_LABEL_FORMAT: Final[dict[str, str]] = {"ja": "（{}）", "zh": "[{}]"}
+SPEAKER_GENERIC_NAME: Final[str] = "pessoa {}"
+SPEAKER_LANGUAGE_GENERIC_NAME: Final[dict[str, str]] = {
+    "en": "person {}",
+    "es": "persona {}",
+    "fr": "personne {}",
+    "de": "Person {}",
+    "it": "persona {}",
+    "ru": "человек {}",
+    "ja": "人物{}",
+    "zh": "人物{}",
+    "ko": "인물 {}",
+}
+SPEAKER_NAME_MAX_CHARS: Final[int] = 30
 # Menor diferença de tempo usada para manter blocos com duração positiva e em ordem.
 SUBTITLE_TIME_EPSILON: Final[float] = 0.001
 

@@ -6,7 +6,8 @@ Fluxo de um trabalho (Pipeline.run):
 3. pasta de saída `<output_dir>/<nome do vídeo>/` e pasta de trabalho oculta dentro dela;
 4. escolha do dispositivo (uma vez), avisada no progresso;
 5. extrair → separar → (se a legenda foi marcada) transcrever → (com glossário) corrigir os
-   nomes → (se pedido) descobrir quem diz cada fala → montar → (se pedido) traduzir → exportar;
+   nomes → (se pedido) descobrir quem diz cada fala → montar → (se pedido) traduzir → exportar
+   → (com legenda) guardar o trabalho, para refazer as legendas depois sem o áudio;
 6. limpeza da pasta de trabalho no fim, no erro e no cancelamento.
 """
 
@@ -64,6 +65,7 @@ from separador.models import (
     Precision,
     ProgressCallback,
     ProgressEvent,
+    SavedJob,
     SeparationResult,
     StepName,
     SubtitleRules,
@@ -77,6 +79,7 @@ from separador.steps.diarize import run_diarization
 from separador.steps.download_models import download_message, run_download_models
 from separador.steps.export import run_export
 from separador.steps.extract_audio import run_extract_audio, validate_input
+from separador.steps.save_job import run_save_job
 from separador.steps.separate import run_separation
 from separador.steps.transcribe import run_transcription
 from separador.steps.translate import run_translation
@@ -121,6 +124,10 @@ TRANSLATION_FAILED_WARNING = (
     "tradução, use “Traduzir legenda existente…” ou o comando: separador traduzir."
 )
 NATURAL_UNAVAILABLE_WARNING = "Tradução natural indisponível; foi usada a padrão. {reason}"
+SAVE_JOB_FAILED_WARNING = (
+    "{error} Os arquivos foram gravados, mas para mudar as pessoas da legenda será preciso "
+    "processar o vídeo de novo."
+)
 
 # --- Funções de etapa (injetáveis nos testes) ------------------------------------------
 
@@ -174,6 +181,7 @@ ExportStep = Callable[
     ],
     ExportedFiles,
 ]
+SaveJobStep = Callable[[Path, SavedJob, Path], Path]
 
 
 def detect_and_choose_device(requested: Device, precision: Precision) -> DeviceDecision:
@@ -209,6 +217,7 @@ class StepFunctions:
     build_subtitles: BuildStep = run_build_subtitles
     translate: TranslateStep = run_translation
     export: ExportStep = run_export
+    save_job: SaveJobStep = run_save_job
 
 
 # --- Progresso -------------------------------------------------------------------------
@@ -568,6 +577,10 @@ class _JobRun:
                 separation, cues, output_folder, job.outputs, translated, job.target_language
             ),
         )
+        saved = None
+        if transcript is not None:
+            voice = files.voice_path or separation.voice_path
+            saved = self._save_job(output_folder, transcript, voice)
         self._tracker.finish(StepName.EXPORT, DONE_MESSAGE)
         result = JobResult(
             voice_path=files.voice_path,
@@ -583,9 +596,35 @@ class _JobRun:
             names_corrected=self._names_corrected,
             cues=tuple(cues or ()),
             translated_cues=tuple(translated or ()),
+            saved_job_path=saved,
         )
         log_summary(result)
         return result
+
+    def _save_job(self, output_folder: Path, transcript: Transcript, voice: Path) -> Path | None:
+        """Guarda o trabalho; se não der, os arquivos já gravados valem, com um aviso."""
+        job = self._job
+        target = job.target_language
+        saved = SavedJob(
+            video_name=job.input_path.name,
+            transcript=transcript,
+            rules=job.subtitle_rules,
+            # Fala que já está no idioma pedido não tem tradução a refazer.
+            target_language=None if target == transcript.language else target,
+            translation_quality=job.translation_quality,
+            device=job.device,
+            glossary=job.glossary,
+        )
+        try:
+            return self._steps.save_job(output_folder, saved, voice)
+        except SeparadorError as error:
+            message = error.user_message
+        except Exception as exc:  # soundfile: RuntimeError e outros, ao ler a voz
+            logger.exception("Erro ao guardar o trabalho.")
+            message = f"Não foi possível guardar o trabalho em “{output_folder}”: {exc}"
+        logger.error("Trabalho não guardado: %s", message, extra=_REPORTED)
+        self._warnings.append(SAVE_JOB_FAILED_WARNING.format(error=message))
+        return None
 
     def _choose_device(self) -> Device:
         decision = self._steps.choose_device(self._job.device, self._job.precision)

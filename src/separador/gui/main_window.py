@@ -28,6 +28,7 @@ from separador import config
 from separador.errors import PreferencesError, SeparadorError
 from separador.formatting import format_bytes, format_corrections
 from separador.glossaries.store import GlossaryStore
+from separador.gui.clip_player import ClipPlayer, SystemClipPlayer
 from separador.gui.controller import (
     DISPLAYED_STEPS,
     Controller,
@@ -37,6 +38,7 @@ from separador.gui.controller import (
     validation_problem,
 )
 from separador.gui.dialogs import Dialogs
+from separador.gui.speakers_panel import SpeakersPanel
 from separador.gui.translate_dialog import TranslateOptions
 from separador.gui.widgets import (
     Card,
@@ -72,6 +74,8 @@ from separador.preferences import (
     load_preferences,
     save_preferences,
 )
+from separador.saved_jobs import load_job, output_folder_of
+from separador.subtitle_rebuild import SubtitleRebuilder, SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
 
 logger = logging.getLogger(__name__)
@@ -127,6 +131,8 @@ class MainWindow(QMainWindow):
         models: ModelManager | None = None,
         subtitle_translator: SubtitleTranslationRunner | None = None,
         glossaries: GlossaryStore | None = None,
+        rebuilder: SubtitleRebuildRunner | None = None,
+        player: ClipPlayer | None = None,
     ) -> None:
         """`persist=False` lê as preferências mas nunca as grava (usado no --autoteste)."""
         super().__init__(parent)
@@ -136,6 +142,9 @@ class MainWindow(QMainWindow):
         self._models = models or ModelManager()
         self._subtitle_translator = subtitle_translator or SubtitleTranslator()
         self._glossaries = glossaries or GlossaryStore()
+        self._rebuilder = rebuilder or SubtitleRebuilder()
+        self._player = player or SystemClipPlayer()
+        self.speakers_panel: SpeakersPanel | None = None
         self._persist = persist
         self._video: Path | None = None
         self._media: MediaInfo | None = None
@@ -186,6 +195,7 @@ class MainWindow(QMainWindow):
         right.addWidget(self.validation_hint)
         right.addWidget(self._build_progress_card())
         right.addWidget(self._build_result_card())
+        right.addWidget(self._build_speakers_card())
         right.addStretch()
         self.columns.addLayout(left, 1)
         self.columns.addLayout(right, 1)
@@ -218,6 +228,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setObjectName("settings")
         menu = QMenu(self.settings_button)
         self.translate_action = menu.addAction("Traduzir legenda existente…")
+        self.open_job_action = menu.addAction("Abrir trabalho anterior…")
         menu.addSeparator()
         self.restore_defaults_action = menu.addAction("Restaurar configurações padrão")
         self.models_action = menu.addAction("Modelos…")
@@ -409,6 +420,14 @@ class MainWindow(QMainWindow):
         self.result_card.setVisible(False)
         return self.result_card
 
+    def _build_speakers_card(self) -> Card:
+        self.speakers_card = Card("Falantes")
+        self.speakers_message = secondary_label()
+        self.speakers_message.setVisible(False)
+        self.speakers_card.add(self.speakers_message)
+        self.speakers_card.setVisible(False)
+        return self.speakers_card
+
     def _connect(self) -> None:
         self.choose_button.clicked.connect(self._choose_video)
         self.drop_area.file_dropped.connect(self.set_video)
@@ -419,6 +438,7 @@ class MainWindow(QMainWindow):
         self.restore_defaults_action.triggered.connect(self._restore_defaults)
         self.models_action.triggered.connect(self._show_models)
         self.translate_action.triggered.connect(self._show_translate)
+        self.open_job_action.triggered.connect(self._open_job)
         self.open_logs_action.triggered.connect(self._open_logs)
         self.about_action.triggered.connect(self._show_about)
         self.process_button.clicked.connect(self._process)
@@ -554,6 +574,7 @@ class MainWindow(QMainWindow):
         self.restore_defaults_action.setEnabled(enabled)
         self.models_action.setEnabled(enabled)  # o trabalho está usando os modelos
         self.translate_action.setEnabled(enabled)
+        self.open_job_action.setEnabled(enabled)
         if enabled:
             self._refresh_track_combo_enabled()
 
@@ -575,6 +596,7 @@ class MainWindow(QMainWindow):
         self._media = None
         self._result = None
         self.result_card.setVisible(False)
+        self._clear_speakers()
         self.video_name.setText(path.name)
         self.video_info.setText("Lendo o vídeo…")
         self.track_combo.clear()
@@ -652,6 +674,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.step_message.setText("Preparando…")
         self.result_card.setVisible(False)
+        self._clear_speakers()
         self._elapsed.start()
         self._update_elapsed()
         self._clock.start()
@@ -709,6 +732,58 @@ class MainWindow(QMainWindow):
         self.warnings_label.setVisible(bool(warnings))
         set_style_property(self.result_card, "role", "done")
         self.result_card.setVisible(True)
+        self._show_speakers(result)
+
+    # --- Falantes ------------------------------------------------------------------------
+
+    def _show_speakers(self, result: JobResult) -> None:
+        """O painel de falantes, se o vídeo foi processado separando as falas por pessoa."""
+        if not result.speakers:
+            return
+        self.speakers_card.setVisible(True)
+        if result.saved_job_path is None:
+            self._show_speakers_message("O trabalho não foi guardado: veja o aviso acima.")
+            return
+        try:
+            job = load_job(result.output_folder)
+        except SeparadorError as error:
+            self._show_speakers_message(error.user_message)
+            return
+        self.speakers_panel = SpeakersPanel(
+            result.output_folder, job, self._rebuilder, self._player, self._show_panel_error
+        )
+        self.speakers_card.add(self.speakers_panel)
+
+    def _show_speakers_message(self, text: str) -> None:
+        self.speakers_message.setText(text)
+        self.speakers_message.setVisible(True)
+
+    def _show_panel_error(self, parent: QWidget, error: SeparadorError) -> None:
+        self._dialogs.show_error(parent, error, self._log_path)
+
+    def _clear_speakers(self) -> None:
+        if self.speakers_panel is not None:
+            self.speakers_panel.shutdown()
+            self.speakers_panel.deleteLater()
+            self.speakers_panel = None
+        self.speakers_message.setVisible(False)
+        self.speakers_card.setVisible(False)
+
+    def _open_job(self) -> None:
+        """Abre o painel de falantes de uma pasta de saída já processada."""
+        start = self._result.output_folder if self._result else existing_dir(self._last_open_dir)
+        folder = self._dialogs.choose_job_folder(self, start)
+        if folder is None:
+            return
+        try:
+            output_folder = output_folder_of(folder)
+            job = load_job(output_folder)
+        except SeparadorError as error:
+            self._dialogs.show_error(self, error, self._log_path)
+            return
+        self._dialogs.show_speakers(
+            self, output_folder, job, self._rebuilder, self._player, self._log_path
+        )
 
     def _open_folder(self) -> None:
         if self._result is not None:
@@ -877,5 +952,7 @@ class MainWindow(QMainWindow):
                 self._cancel()
             return
         self._controller.shutdown()
+        if self.speakers_panel is not None:
+            self.speakers_panel.shutdown()
         self.save_now()
         event.accept()

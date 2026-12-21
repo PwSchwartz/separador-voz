@@ -1,7 +1,7 @@
 """Pipeline, hardware, leitura de vídeo e diálogos falsos para os testes da interface."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 from separador.cancellation import CancelToken
 from separador.errors import ProcessingCancelled, SeparadorError
 from separador.glossaries.store import GlossaryStore
+from separador.gui.clip_player import ClipPlayer
 from separador.gui.dialogs import Dialogs
 from separador.gui.translate_dialog import TranslateOptions
 from separador.model_manager import ModelManager
@@ -25,10 +26,14 @@ from separador.models import (
     Precision,
     ProgressCallback,
     ProgressEvent,
+    RebuildResult,
+    SavedJob,
+    SpeakerChoices,
     StepName,
     SubtitleTranslationJob,
     SubtitleTranslationResult,
 )
+from separador.subtitle_rebuild import SubtitleRebuildRunner
 from separador.translation_job import SubtitleTranslationRunner
 
 WAIT_TIMEOUT = 10.0  # segundos; evita travar a suíte se um teste der errado
@@ -189,6 +194,9 @@ class FakeDialogs(Dialogs):
         self.csv: Path | None = None
         self.csv_names: list[str] = []
         self.on_edit: Callable[[GlossaryStore, str | None], str | None] = lambda _, name: name
+        self.job_folder: Path | None = None
+        self.job_folder_starts: list[Path | None] = []
+        self.speakers_shown: list[tuple[Path, SavedJob]] = []
 
     def choose_video(self, parent: QWidget, start: Path | None) -> Path | None:
         self.video_starts.append(start)
@@ -259,3 +267,63 @@ class FakeDialogs(Dialogs):
 
     def open_file(self, path: Path) -> None:
         self.opened.append(path)
+
+    def choose_job_folder(self, parent: QWidget, start: Path | None) -> Path | None:
+        self.job_folder_starts.append(start)
+        return self.job_folder
+
+    def show_speakers(
+        self,
+        parent: QWidget,
+        folder: Path,
+        job: SavedJob,
+        rebuilder: SubtitleRebuildRunner,
+        player: ClipPlayer,
+        log_path: Path | None,
+    ) -> None:
+        self.speakers_shown.append((folder, job))
+
+
+class FakePlayer:
+    """Tocador falso: registra os trechos pedidos, sem fazer som."""
+
+    def __init__(self, available: bool = True) -> None:
+        self._available = available
+        self.played: list[list[Path]] = []
+        self.stops = 0
+
+    @property
+    def available(self) -> bool:
+        return self._available
+
+    def play(self, clips: Sequence[Path]) -> bool:
+        self.played.append(list(clips))
+        return True
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+class FakeRebuilder:
+    """Refazer falso; `mode` escolhe o desfecho, como no FakePipeline."""
+
+    def __init__(self, mode: str = "ok") -> None:
+        self.mode = mode
+        self.calls: list[tuple[Path, SpeakerChoices]] = []
+        self.warnings: tuple[str, ...] = ()
+
+    def run(
+        self,
+        output_folder: Path,
+        choices: SpeakerChoices,
+        on_progress: ProgressCallback,
+        cancel: CancelToken,
+    ) -> RebuildResult:
+        self.calls.append((output_folder, choices))
+        on_progress(ProgressEvent(StepName.BUILD_SUBTITLES, 0.5, 0.5, "Montando as legendas…"))
+        if self.mode == "fail":
+            raise SeparadorError("Não foi possível gravar a legenda.", "detalhe")
+        while self.mode == "wait" and not cancel.is_cancelled:
+            threading.Event().wait(0.01)
+        cancel.raise_if_cancelled()
+        return RebuildResult(output_folder / "legenda.srt", None, 4, 0.5, Device.CPU, self.warnings)

@@ -82,7 +82,9 @@ def test_full_pipeline_on_gpu(tmp_path: Path) -> None:
 
     folder = tmp_path / "saida" / "Gameplay teste"
     assert result.output_folder == folder
-    assert {p.name for p in folder.iterdir()} == {"voz.wav", "fundo.wav", "legenda.srt"}
+    names = {p.name for p in folder.iterdir()}
+    assert names == {"voz.wav", "fundo.wav", "legenda.srt", config.SAVED_JOB_DIRNAME}
+    assert (folder / config.SAVED_JOB_DIRNAME / config.SAVED_JOB_FILENAME).is_file()
     assert not (folder / config.WORK_DIRNAME).exists()
     for wav in (result.voice_path, result.background_path):
         assert wav is not None

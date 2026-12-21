@@ -4,7 +4,7 @@ Todos os tempos são em segundos (float).
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from pathlib import Path
@@ -383,6 +383,7 @@ class JobResult:
     names_corrected: int | None = None  # trocas feitas pelo glossário; None sem glossário
     cues: tuple[Cue, ...] = ()
     translated_cues: tuple[Cue, ...] = ()
+    saved_job_path: Path | None = None  # trabalho.json, para refazer as legendas depois
 
     @property
     def files(self) -> tuple[Path, ...]:
@@ -399,6 +400,101 @@ class JobResult:
     def speakers(self) -> tuple[int, ...]:
         """Os números das pessoas que falam na legenda, em ordem; vazio sem a separação."""
         return tuple(sorted({speaker for cue in self.cues for speaker in cue.speakers}))
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerChoices:
+    """O que o usuário escolheu para cada pessoa no painel de falantes.
+
+    `merged` leva cada pessoa juntada à que fica no lugar dela (a de menor número do grupo).
+    `excluded` e `names` usam o número da que fica. `show_names` escreve o nome de quem fala
+    no começo da fala.
+    """
+
+    merged: Mapping[int, int] = field(default_factory=dict)
+    excluded: frozenset[int] = frozenset()
+    names: Mapping[int, str] = field(default_factory=dict)
+    show_names: bool = False
+
+    def __post_init__(self) -> None:
+        merged = dict(self.merged)
+        numbers = [*merged, *merged.values(), *self.excluded, *self.names]
+        if any(number < 1 for number in numbers):
+            raise InvalidDataError("Falantes: as pessoas são numeradas a partir de 1.")
+        for speaker, kept in merged.items():
+            if speaker == kept or kept in merged or kept > speaker:
+                raise InvalidDataError(
+                    f"Falantes: a pessoa {speaker} não pode ser juntada à pessoa {kept}."
+                )
+        names: dict[int, str] = {}
+        for speaker, name in self.names.items():
+            clean = " ".join(name.split())
+            if clean:
+                names[merged.get(speaker, speaker)] = clean
+        excluded = frozenset(merged.get(speaker, speaker) for speaker in self.excluded)
+        object.__setattr__(self, "merged", merged)
+        object.__setattr__(self, "excluded", excluded)
+        object.__setattr__(self, "names", names)
+
+    def group_of(self, speaker: int) -> int:
+        """A pessoa que fica no lugar desta (ela mesma, se não foi juntada a outra)."""
+        return self.merged.get(speaker, speaker)
+
+    def is_included(self, speaker: int) -> bool:
+        return self.group_of(speaker) not in self.excluded
+
+    def name_of(self, speaker: int) -> str | None:
+        """O nome dado pelo usuário, ou None."""
+        return self.names.get(self.group_of(speaker))
+
+
+@dataclass(frozen=True, slots=True)
+class SavedJob:
+    """O que basta para refazer as legendas de um vídeo sem processar o áudio de novo.
+
+    A transcrição é a usada na legenda: já com os nomes do glossário e com quem diz cada
+    palavra. `rules` são as regras pedidas (as do idioma são aplicadas ao montar).
+    """
+
+    video_name: str
+    transcript: Transcript
+    rules: SubtitleRules = field(default_factory=SubtitleRules)
+    target_language: str | None = None
+    translation_quality: TranslationQuality = TranslationQuality.STANDARD
+    device: Device = Device.AUTO
+    glossary: Glossary | None = None
+    choices: SpeakerChoices = field(default_factory=SpeakerChoices)
+
+    @property
+    def speakers(self) -> tuple[int, ...]:
+        """Os números das pessoas encontradas, em ordem; vazio sem a separação por pessoa."""
+        found = {word.speaker for word in self.transcript.words if word.speaker is not None}
+        return tuple(sorted(found))
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerSummary:
+    """Quanto uma pessoa fala: o tempo somado das falas, em segundos, e quantas são.
+
+    `members` são as pessoas juntadas nela, ela inclusive.
+    """
+
+    number: int
+    seconds: float
+    utterances: int
+    members: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RebuildResult:
+    """Legendas refeitas a partir do trabalho salvo; `translated_path` None sem tradução."""
+
+    subtitle_path: Path
+    translated_path: Path | None
+    cue_count: int
+    elapsed_seconds: float
+    device_used: Device
+    warnings: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)

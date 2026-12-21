@@ -42,6 +42,7 @@ from separador.models import (
     OutputSelection,
     Precision,
     ProgressEvent,
+    SavedJob,
     SeparationResult,
     StepName,
     SubtitleRules,
@@ -50,6 +51,7 @@ from separador.models import (
     TranslationQuality,
 )
 from separador.pipeline import Pipeline, ProgressTracker, StepFunctions, step_weights
+from separador.saved_jobs import save_job
 from separador.steps.build_subtitles import run_build_subtitles
 from separador.steps.diarize import run_diarization
 from separador.steps.export import run_export
@@ -96,6 +98,8 @@ class Steps:
         self.device_choices = 0
         self.work_dir_contents: list[str] = []
         self.natural_problem: str | None = None
+        self.saved: list[tuple[SavedJob, Path]] = []  # trabalho e voz de cada gravação
+        self.save_failure: BaseException | None = None
 
     def functions(self) -> StepFunctions:
         return StepFunctions(
@@ -111,6 +115,7 @@ class Steps:
             build_subtitles=self.build_subtitles,
             translate=self.translate,
             export=self.export,
+            save_job=self.save_job,
         )
 
     def _enter(self, step: StepName) -> None:
@@ -213,6 +218,13 @@ class Steps:
         self._enter(StepName.EXPORT)
         return run_export(separation, cues, folder, outputs, translated, target)
 
+    def save_job(self, folder: Path, job: SavedJob, voice: Path) -> Path:
+        """Grava só o trabalho.json: a voz dos motores falsos não é um áudio de verdade."""
+        self.saved.append((job, voice))
+        if self.save_failure is not None:
+            raise self.save_failure
+        return save_job(folder, job)
+
 
 class Harness:
     """Pipeline com motores falsos registrados com nomes únicos."""
@@ -313,7 +325,9 @@ def test_steps_run_in_order_and_files_land_in_video_folder(video: Path) -> None:
     assert result.background_path == folder / config.OUTPUT_BACKGROUND
     assert result.subtitle_path == folder / config.OUTPUT_SUBTITLES
     assert result.translated_subtitle_path is None
-    assert names_in(folder) == {"voz.wav", "fundo.wav", "legenda.srt"}  # sem pasta de trabalho
+    # Sem a pasta de trabalho; a oculta é a do trabalho salvo.
+    assert names_in(folder) == {"voz.wav", "fundo.wav", "legenda.srt", config.SAVED_JOB_DIRNAME}
+    assert result.saved_job_path == folder / config.SAVED_JOB_DIRNAME / config.SAVED_JOB_FILENAME
     assert result.voice_path.read_bytes() == b"voz"
     assert "olá mundo" in result.subtitle_path.read_text(encoding="utf-8-sig")
     assert result.detected_language == "pt"
@@ -342,6 +356,7 @@ def test_each_output_selection(video: Path, outputs: OutputSelection) -> None:
             ("voz.wav", outputs.voice),
             ("fundo.wav", outputs.background),
             ("legenda.srt", outputs.subtitles),
+            (config.SAVED_JOB_DIRNAME, outputs.subtitles),
         ]
         if wanted
     }
@@ -395,7 +410,7 @@ def test_only_subtitles_keeps_wavs_out_of_output(
     monkeypatch.setattr(config, "KEEP_WORK_FILES", True)
     Harness().run(make_job(video, outputs=OutputSelection(False, False, True)))
     folder = folder_of(video)
-    assert names_in(folder) == {"legenda.srt", config.WORK_DIRNAME}
+    assert names_in(folder) == {"legenda.srt", config.WORK_DIRNAME, config.SAVED_JOB_DIRNAME}
     assert {"voz.wav", "fundo.wav"} <= names_in(folder / config.WORK_DIRNAME)
 
 

@@ -35,7 +35,7 @@
 ## Estado do projeto
 Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha para os próximos passos.
 
-**Versão atual:** 3.2.1 (passo 3.2.1: correções na transcrição). **Próximo passo:** o painel de escolha dos falantes.
+**Versão atual:** 3.3.0 (passo 3.2, parte 3: painel de falantes). **Próximo passo:** a definir.
 
 ### Publicar uma versão
 1. Mudar a versão em `config.py` (`APP_VERSION`) e no `pyproject.toml`; rodar `uv lock`.
@@ -62,6 +62,11 @@ Atualize esta seção ao publicar uma versão ou tomar uma decisão que valha pa
   - Trocas de até 2 palavras dentro de uma frase são desfeitas (`subtitles/speakers.py`), mas só se a frase tem pontuação final: sem essa condição, os comandos curtos pioraram de 83% para 66%.
   - Travessão conforme o idioma da legenda (guias da Netflix): "- " em geral, "-" em inglês, alemão e chinês; em japonês, uma pessoa por bloco.
   - Quem fala fica em `Cue.speakers` e chega em `JobResult.cues` e `translated_cues`, só na memória; o `.srt` não muda.
+- **Trabalho salvo e painel de falantes:** todo processamento com legenda grava `<pasta de saída>/.separador/trabalho.json` (`saved_jobs.py`, gravação atômica, `versao` do formato; para mudar o formato, acrescentar uma conversão em `MIGRATIONS`). Só a transcrição é indispensável na leitura; opções inválidas voltam ao padrão.
+  - Com a separação por pessoa, grava também `pessoa_N.wav`: até 3 falas curtas de cada uma (`speaker_clips.py`), porque a `voz.wav` pode não ter sido pedida. O som sai pelo `winsound` (o PySide6-Essentials não tem QtMultimedia); fora do Windows, ouvir fica desativado.
+  - Refazer (`subtitle_rebuild.py`, nível do pipeline) monta de novo com a transcrição guardada, traduz de novo se havia tradução e grava as escolhas. Excluir tira as palavras antes da montagem, então a pessoa some também das linhas com travessão. Juntar leva todas para a de menor número.
+  - Nome de quem fala como nos guias da Netflix: `[Thom] texto`, sem dois-pontos; em japonês `（トム）`; depois do travessão nos diálogos. Só quando muda a pessoa, e é posto depois da tradução (o tradutor não vê os nomes). Sem nome, o genérico do idioma (`[person 2]`, `[pessoa 2]`).
+  - A CLI `refazer` usa só as escolhas da linha de comando, substituindo as guardadas, para ser previsível em scripts.
 - **Correções na transcrição** (`engines/transcribers/`): depois da passada do Whisper, trechos curtos podem ser ouvidos de novo, só quando há sinal de um destes defeitos.
   - Palavra solta (`stray_words.py`): o detector de voz cola as falas, e uma palavra na emenda cai na fala anterior, às vezes minutos antes. Ela só muda de lugar com duas provas: quase não há voz onde está e é ouvida junto da frase. Não usar só a voz: assim, 17 de 47 palavras ditas mesmo isoladas mudariam de lugar (com as duas, 2).
   - Trecho sem pontuação (`punctuation.py`): cada janela de 30 s começa sem contexto e às vezes sai toda em minúsculas. O trecho é ouvido de novo com um texto já pontuado do vídeo como contexto, e dali só vêm a pontuação e as maiúsculas, nunca palavras ou tempos. Se não adiantar, pausas de 1 s viram fim de frase.

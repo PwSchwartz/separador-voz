@@ -182,22 +182,30 @@ def read_glossary(path: Path) -> Glossary | None:
         logger.warning("Glossário corrompido em %s (%s).", path, error)
         back_up_corrupted(path)
         return None
-    entries = merged_entries(_entries_from(data["termos"], path))
-    for name in (data.get("nome"), path.stem):
+    return glossary_from_dict(data, path.stem, path.name)
+
+
+def glossary_from_dict(data: dict[str, Any], fallback_name: str, source: str) -> Glossary | None:
+    """O glossário de um objeto JSON já lido; termos inválidos ficam de fora, com aviso.
+
+    `source` diz no log de onde ele veio.
+    """
+    entries = merged_entries(_entries_from(data["termos"], source))
+    for name in (data.get("nome"), fallback_name):
         try:
             return Glossary(_text(name), entries)
         except (TypeError, InvalidDataError) as error:
-            logger.warning("Glossário %s: nome inválido (%s); usando o do arquivo.", path, error)
+            logger.warning("Glossário %s: nome inválido (%s); usando o do arquivo.", source, error)
     return None
 
 
-def _entries_from(items: Sequence[object], path: Path) -> list[GlossaryEntry]:
+def _entries_from(items: Sequence[object], source: str) -> list[GlossaryEntry]:
     entries: list[GlossaryEntry] = []
     for item in items:
         try:
             entries.append(_entry_from(item))
         except (TypeError, InvalidDataError) as error:
-            logger.warning("Glossário %s: termo ignorado (%r: %s).", path.name, item, error)
+            logger.warning("Glossário %s: termo ignorado (%r: %s).", source, item, error)
     return entries
 
 

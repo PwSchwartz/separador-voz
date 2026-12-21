@@ -31,7 +31,13 @@ from rich.text import Text
 
 from separador import config
 from separador.cancellation import CancelToken
-from separador.errors import GlossaryError, InvalidDataError, ProcessingCancelled, SeparadorError
+from separador.errors import (
+    GlossaryError,
+    InvalidDataError,
+    InvalidInputError,
+    ProcessingCancelled,
+    SeparadorError,
+)
 from separador.formatting import format_bytes, format_corrections
 from separador.glossaries.csv_file import read_csv, write_csv
 from separador.glossaries.store import GlossaryStore, filename_for
@@ -56,6 +62,9 @@ from separador.models import (
     OutputSelection,
     Precision,
     ProgressEvent,
+    RebuildResult,
+    SavedJob,
+    SpeakerChoices,
     SubtitleRules,
     SubtitleTranslationJob,
     SubtitleTranslationResult,
@@ -68,7 +77,9 @@ from separador.pipeline import (
     PipelineRunner,
     inspect_media,
 )
+from separador.saved_jobs import load_job, output_folder_of
 from separador.steps.download_models import download_message
+from separador.subtitle_rebuild import SubtitleRebuilder, SubtitleRebuildRunner, summaries_of
 from separador.translation_job import SubtitleTranslationRunner, SubtitleTranslator
 
 logger = logging.getLogger(__name__)
@@ -98,6 +109,8 @@ model_manager_factory: Callable[[], ModelManager] = ModelManager
 subtitle_translator_factory: Callable[[], SubtitleTranslationRunner] = SubtitleTranslator
 # E para os glossários (`separador glossarios` e --glossario).
 glossary_store_factory: Callable[[], GlossaryStore] = GlossaryStore
+# E para refazer as legendas de uma pasta já processada (`separador refazer`).
+subtitle_rebuilder_factory: Callable[[], SubtitleRebuildRunner] = SubtitleRebuilder
 
 
 class PrecisionOption(StrEnum):
@@ -423,6 +436,86 @@ def translate(
     show_translation(console, result)
 
 
+@app.command("falantes")
+def speakers(
+    folder: Annotated[
+        Path, typer.Argument(metavar="PASTA", help="Pasta de saída de um vídeo já processado.")
+    ],
+) -> None:
+    """Lista as pessoas que falam na legenda de um vídeo já processado."""
+    console = Console()
+    log_path = setup_logging(console, details=False)
+    try:
+        job = load_job(output_folder_of(folder.expanduser().resolve()))
+    except SeparadorError as error:
+        show_error(console, error, False, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    if not job.speakers:
+        console.print(NO_SPEAKERS_MESSAGE)
+        return
+    console.print(speakers_table(job))
+    if job.choices.show_names:
+        console.print("O nome de quem fala aparece na legenda.")
+
+
+@app.command("refazer")
+def rebuild(
+    folder: Annotated[
+        Path, typer.Argument(metavar="PASTA", help="Pasta de saída de um vídeo já processado.")
+    ],
+    exclude: Annotated[
+        str | None,
+        typer.Option(
+            "--excluir", metavar="N,N", help="Pessoas que saem da legenda, como em `falantes`."
+        ),
+    ] = None,
+    merge: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--juntar",
+            metavar="N+N",
+            help="Pessoas que são uma só (por exemplo, 3+7); pode se repetir.",
+        ),
+    ] = None,
+    names: Annotated[
+        list[str] | None,
+        typer.Option("--nome", metavar="N=NOME", help="Nome de uma pessoa; pode se repetir."),
+    ] = None,
+    show_names: Annotated[
+        bool,
+        typer.Option(
+            "--mostrar-nomes", help="Escrever o nome de quem fala no começo da fala: [Thom] …"
+        ),
+    ] = False,
+    details: Annotated[
+        bool,
+        typer.Option("--detalhes", help="Mostrar o log no console e o detalhe técnico dos erros."),
+    ] = False,
+) -> None:
+    """Refaz as legendas de um vídeo já processado, sem processar o áudio de novo.
+
+    Valem só as escolhas desta linha de comando: as feitas antes, aqui ou na janela, são
+    substituídas.
+    """
+    console = Console()
+    log_path = setup_logging(console, details)
+    cancel = CancelToken()
+    try:
+        output_folder = output_folder_of(folder.expanduser().resolve())
+        job = load_job(output_folder)
+        choices = parse_choices(job, exclude, merge or [], names or [], show_names)
+        result = run_rebuild(subtitle_rebuilder_factory(), output_folder, choices, cancel, console)
+    except ForcedExitRequestError:
+        raise typer.Exit(config.EXIT_CANCELLED) from None
+    except SeparadorError as error:
+        if isinstance(error, ProcessingCancelled) or cancel.is_cancelled:
+            console.print(Text("Cancelado. As legendas anteriores continuam na pasta.", "yellow"))
+            raise typer.Exit(config.EXIT_CANCELLED) from error
+        show_error(console, error, details, log_path)
+        raise typer.Exit(config.EXIT_ERROR) from error
+    show_rebuild(console, result)
+
+
 @app.command("faixas")
 def tracks(
     video: Annotated[Path, typer.Argument(metavar="VIDEO", help="Vídeo a inspecionar.")],
@@ -591,6 +684,79 @@ def find_glossary(value: str | None) -> Glossary | None:
     if value.strip().lower().endswith(_CSV_SUFFIX):
         return read_csv(Path(value.strip()).expanduser())
     return glossary_store_factory().get(value)
+
+
+# --- Falantes --------------------------------------------------------------------------
+
+NO_SPEAKERS_MESSAGE = (
+    "Este vídeo foi processado sem separar as falas por pessoa. Para separar, processe de novo "
+    "com --separar-falantes."
+)
+
+
+def parse_choices(
+    job: SavedJob,
+    exclude: str | None,
+    merge: Sequence[str],
+    names: Sequence[str],
+    show_names: bool,
+) -> SpeakerChoices:
+    """As escolhas pedidas em --excluir, --juntar e --nome, conferidas com as pessoas do vídeo."""
+    known = set(job.speakers)
+    if not known and (exclude or merge or names or show_names):
+        raise InvalidInputError(NO_SPEAKERS_MESSAGE)
+    excluded = frozenset(_people(exclude or "", ",", known, "--excluir"))
+    merged: dict[int, int] = {}
+    for group in merge:
+        people = {merged.get(person, person) for person in _people(group, "+", known, "--juntar")}
+        people |= {member for member, kept in merged.items() if kept in people}
+        if len(people) < 2:
+            raise InvalidInputError(f"--juntar {group}: diga duas pessoas ou mais, como 3+7.")
+        kept = min(people)
+        merged.update({person: kept for person in people if person != kept})
+    named: dict[int, str] = {}
+    for item in names:
+        number, separator, name = item.partition("=")
+        if not separator or not name.strip():
+            raise InvalidInputError(f"--nome {item}: use o formato N=NOME, como 1=Thom.")
+        person = _people(number, ",", known, "--nome")[0]
+        named[merged.get(person, person)] = name.strip()[: config.SPEAKER_NAME_MAX_CHARS]
+    return SpeakerChoices(merged, excluded, named, show_names)
+
+
+def _people(text: str, separator: str, known: set[int], option: str) -> list[int]:
+    """Os números de `text`, que precisam ser de pessoas do vídeo."""
+    people: list[int] = []
+    for piece in filter(None, (part.strip() for part in text.split(separator))):
+        if not piece.isdigit() or int(piece) not in known:
+            existing = ", ".join(map(str, sorted(known)))
+            raise InvalidInputError(
+                f"{option}: “{piece}” não é uma das pessoas deste vídeo ({existing})."
+            )
+        people.append(int(piece))
+    return people
+
+
+def run_rebuild(
+    rebuilder: SubtitleRebuildRunner,
+    folder: Path,
+    choices: SpeakerChoices,
+    cancel: CancelToken,
+    console: Console,
+) -> RebuildResult:
+    """Refaz as legendas com barra de progresso; Ctrl+C cancela."""
+    with progress_bar(console) as progress:
+        task = progress.add_task("Preparando…", total=1.0)
+
+        def on_progress(event: ProgressEvent) -> None:
+            progress.update(task, completed=event.overall, description=event.message)
+
+        return run_interruptible(
+            lambda: rebuilder.run(folder, choices, on_progress, cancel),
+            cancel,
+            console,
+            "Cancelando… (Ctrl+C de novo para sair já).",
+        )
 
 
 # --- Processamento ---------------------------------------------------------------------
@@ -824,6 +990,40 @@ def show_translation(console: Console, result: SubtitleTranslationResult) -> Non
         grid.add_row("Dispositivo", DEVICE_LABELS.get(result.device_used, str(result.device_used)))
         grid.add_row("Tempo total", format_seconds(result.elapsed_seconds))
         console.print(grid)
+    for warning in result.warnings:
+        console.print(Text(f"Aviso: {warning}", "yellow"))
+
+
+def speakers_table(job: SavedJob) -> Table:
+    """Cada pessoa: nome, se está na legenda, com quem foi juntada, tempo e número de falas."""
+    choices = job.choices
+    table = Table(title=f"Pessoas em {job.video_name}" if job.video_name else "Pessoas")
+    for header in ("Pessoa", "Nome", "Na legenda", "Juntada à", "Tempo de fala", "Falas"):
+        table.add_column(header, justify="right" if header in ("Pessoa", "Falas") else "left")
+    for summary in summaries_of(job, SpeakerChoices()):
+        number = summary.number
+        group = choices.group_of(number)
+        table.add_row(
+            str(number),
+            Text(choices.name_of(number) or "—"),
+            "sim" if choices.is_included(number) else "não",
+            str(group) if group != number else "—",
+            format_seconds(summary.seconds),
+            str(summary.utterances),
+        )
+    return table
+
+
+def show_rebuild(console: Console, result: RebuildResult) -> None:
+    """Resumo das legendas refeitas."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold")
+    grid.add_column()
+    files = [result.subtitle_path, result.translated_path]
+    grid.add_row("Arquivos", ", ".join(path.name for path in files if path is not None))
+    grid.add_row("Blocos", str(result.cue_count))
+    grid.add_row("Tempo total", format_seconds(result.elapsed_seconds))
+    console.print(grid)
     for warning in result.warnings:
         console.print(Text(f"Aviso: {warning}", "yellow"))
 

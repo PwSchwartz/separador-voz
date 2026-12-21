@@ -79,5 +79,9 @@ class GlossaryError(SeparadorError):
     """Falha ao ler, gravar, importar ou exportar um glossário."""
 
 
+class SavedJobError(SeparadorError):
+    """Falha ao ler ou gravar o trabalho salvo (trabalho.json) de uma pasta de saída."""
+
+
 class ProcessingCancelled(SeparadorError):  # noqa: N818 - nome definido pelo roteiro
     """O processamento foi cancelado pelo usuário."""

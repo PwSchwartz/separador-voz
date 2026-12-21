@@ -1,4 +1,4 @@
-"""Textos de tamanho de arquivo, iguais no pipeline, na CLI e na interface gráfica."""
+"""Textos de tamanho e de tempo, iguais no pipeline, na CLI e na interface gráfica."""
 
 BYTES_PER_MB = 1_000_000
 MB_PER_GB = 1000
@@ -17,3 +17,11 @@ def format_corrections(count: int) -> str:
     if count == 0:
         return "nenhum nome corrigido pelo glossário"
     return f"{count} {'nome corrigido' if count == 1 else 'nomes corrigidos'} pelo glossário"
+
+
+def format_duration(seconds: float) -> str:
+    """Tempo legível: "7,3 s" ou "2 min 05 s"."""
+    if seconds < 60:
+        return f"{seconds:.1f} s".replace(".", ",")
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes} min {rest:02d} s"

@@ -317,6 +317,7 @@ def test_settings_menu_actions(open_window: WindowFactory) -> None:
     menu = window.settings_button.menu()
     assert [(action.text(), action.isSeparator()) for action in menu.actions()] == [
         ("Traduzir legenda existente…", False),
+        ("Abrir trabalho anterior…", False),
         ("", True),
         ("Restaurar configurações padrão", False),
         ("Modelos…", False),
